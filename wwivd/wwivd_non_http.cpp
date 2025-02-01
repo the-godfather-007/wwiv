@@ -593,14 +593,15 @@ ConnectionHandler::MailerModeResult ConnectionHandler::DoMailerMode() {
   SocketConnection conn(r.client_socket, SocketConnection::ExitMode::RESET_TO_BLOCKING);
 
   const auto text = fmt::format(
-      "CONNECT 2400\r\nWWIV - Server {}\r\nPress <ESC> twice for the BBS...\r\n", full_version());
+//      "CONNECT 2400\r\nWWIV - Server {}\r\nPress <ESC> twice for the BBS...\r\n", full_version()); // doug
+	"CONNECTION ESTABLISHED\r\nWelcome to GITMachine - WWIV Server {}\r\nPress [ESC] twice  to connect!\r\n", full_version()); // doug
   VLOG(1) << "In DoMailerMode.";
   conn.send_line(text, 10s);
 
   const auto end = system_clock::now() + 10s;
   auto num_escapes = 0;
   while (system_clock::now() < end && num_escapes < 2) {
-    conn.send(".", 1s);
+    conn.send(". ", 1s);
     if (auto received = conn.receive_upto(1, 1s); !received.empty() && received.front() == 27) {
       ++num_escapes;
     }

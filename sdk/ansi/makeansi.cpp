@@ -18,6 +18,7 @@
 #include "sdk/ansi/makeansi.h"
 
 #include <string>
+#include <cstdint>
 #include <vector>
 
 namespace wwiv::sdk::ansi {

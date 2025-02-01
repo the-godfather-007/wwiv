@@ -31,6 +31,7 @@
 #include <cmath>
 #include <set>
 #include <string>
+#include <cstdint>
 
 using namespace wwiv::common;
 using namespace wwiv::core;

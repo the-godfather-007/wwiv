@@ -103,6 +103,7 @@ constexpr auto CHAINS_JSON = "chains.json";
 #define INSTANCE_DAT "instance.dat"
 
 #define LANGUAGE_DAT "language.dat"
+#define LASTONHEADER_NOEXT "lastonheader"
 #define LASTON_TXT "laston.txt"
 #define LISTPLUS_CFG "listplus.cfg"
 #define LISTPLUS_HLP "listplus.hlp"
@@ -168,6 +169,7 @@ constexpr auto CHAINS_JSON = "chains.json";
 #define SMW_DAT "smw.dat"
 #define SMBMAIN_NOEXT "smbmain"
 #define SONLINE_NOEXT "sonline"
+#define SPLASH_NOEXT "splash"
 #define SRESTRCT_NOEXT "srestrct"
 #define STATUS_DAT "status.dat"
 #define SUBS_CNF "subs.cnf"

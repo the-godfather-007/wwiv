@@ -17,6 +17,7 @@
 /*                                                                        */
 /**************************************************************************/
 
+#include "bbsovl2.h"
 #include "bbs/automsg.h"
 #include "bbs/batch.h"
 #include "bbs/bbs.h"
@@ -142,8 +143,10 @@ static uint16_t FindUserByRealName(const std::string& user_name) {
   if (user_name.empty()) {
     return 0;
   }
+   bout.outstr("|[25;10H"); //doug
+   BackPrint("                            ", 4, 20, 1); //doug
 
-  bout.outstr("Searching...");
+//  bout.outstr("Searching...");
   auto abort = false;
   auto current_count = 0;
   for (const auto& n : a()->names()->names_vector()) {
@@ -168,13 +171,13 @@ static uint16_t FindUserByRealName(const std::string& user_name) {
 }
 
 static int ShowLoginAndGetUserNumber(const std::string& remote_username) {
-  bout.nl();
+//  bout.nl();
   // bout.outstr("Enter number or name or 'NEW'\r\nNN: ");
   bout.str("NN_PROMPT");
 
   std::string user_name;
   if (remote_username.empty()) {
-    user_name = bin.input_upper(30);
+    user_name = bin.input_upper(28); // 30 doug
   } else {
     bout.pl(remote_username);
     user_name = remote_username;
@@ -226,12 +229,16 @@ static bool VerifyPassword(const std::string& remote_password) {
   if (!remote_password.empty() && remote_password == a()->user()->password()) {
     return true;
   }
-
+  bout.outstr("|[25;10H"); //doug
+  BackPrint("                             ", 6, 20, 10); //doug password
+   
   const auto password = bin.input_password(bout.lang().value("PW_PROMPT"), 8);
   return password == a()->user()->password();
 }
 
 static bool VerifySysopPassword() {
+  bout.cls(); //doug
+  bout.outstr("\r\n\n"); //doug
   const auto password = bin.input_password("SY: ", 20);
   return password == a()->config()->system_password();
 }
@@ -239,8 +246,10 @@ static bool VerifySysopPassword() {
 static void DoFailedLoginAttempt() {
   a()->user()->increment_illegal_logons();
   a()->WriteCurrentUser();
-  bout.outstr("\r\n\aILLEGAL LOGON\a\r\n\n");
-
+   bout.outstr("|[31;10H"); //doug
+   BackPrint("Totally ILLEGAL!!", 4, 20, 350); //doug
+   bout.outstr("|[30;10H"); //doug
+   BackPrint("Bro! Just Not Right..", 4, 20, 2000); //doug
   sysoplog(false, "");
   sysoplog(false, fmt::format("### ILLEGAL LOGON for {}", a()->user()->name_and_number()));
   sysoplog(false, "");
@@ -257,6 +266,7 @@ static void LeaveBadPasswordFeedback(int ans) {
   } else {
     a()->user()->clear_flag(User::flag_ansi);
   }
+  bout.cls();
   bout.outstr("|#6Too many logon attempts!!\r\n\n");
   bout.print("|#9Would you like to leave Feedback to {}? ", a()->config()->sysop_name());
   if (!bin.yesno()) {
@@ -375,6 +385,7 @@ void getuser() {
       read_qscn(a()->sess().user_num(), a()->sess().qsc, false);
       if (const auto instance_number = user_online(a()->sess().user_num());
           instance_number && a()->user()->sl() < 255) {
+        bout.cls();	
         bout.print("\r\n|#6You are already online on instance {}!\r\n\n", instance_number.value());
         continue;
       }
@@ -405,8 +416,9 @@ void getuser() {
         DoFailedLoginAttempt();
       }
     } else if (usernum == 0) {
-      bout.nl();
-      bout.outstr("|#6Unknown user.\r\n");
+//      bout.nl();
+      bout.outstr("|[25;10H"); //doug
+      BackPrint("Who?! Try Again or Type NEW! ", 6, 20, 1000); //doug
       a()->sess().user_num(static_cast<uint16_t>(usernum));
     } else if (usernum == -1) {
       write_inst(INST_LOC_NEWUSER, 0, INST_FLAGS_NONE);
@@ -523,7 +535,7 @@ static std::string CreateLastOnLogLine(const Status& status) {
 
 
 static void UpdateLastOnFile() {
-  const auto laston_txt_filename = FilePath(a()->config()->gfilesdir(), LASTON_TXT);
+  const auto laston_txt_filename = FilePath(a()->config()->gfilesdir(), LASTON_TXT); //doug
   std::vector<std::string> lines;
   {
     TextFile laston_file(laston_txt_filename, "r");
@@ -564,7 +576,7 @@ static void UpdateLastOnFile() {
     if (lastonFile.IsOpen()) {
       auto it = lines.begin();
       // skip over any lines over 7
-      while (lines.size() - std::distance(lines.begin(), it) >= 8) {
+      while (lines.size() - std::distance(lines.begin(), it) >= 11) { // doug added 10 not 7 last callers
         ++it;
       }
       while (it != lines.end()) {
@@ -611,7 +623,7 @@ static void DisplayLastNetInfo() {
     return;
   }
   bout.nl(2);
-  bout.outstr("|#5                      Most Recent Network Activity|#0");
+  bout.outstr("|#5                      Most Recent Network Activity|#0"); // add print file for header doug
   bout.nl(2);
   bout.pl("|#2  Date        Time      Sent    Recd    Connection       BBS");
   const auto bar = okansi() ? static_cast<char>('\xCD') : '=';
@@ -826,7 +838,8 @@ void logon() {
 
   FixUserLinesAndColors();
   UpdateUserStatsForLogin();
-
+  bout.printfile(SPLASH_NOEXT);
+// PrintFile(SPLASH_NOEXT);
   PrintLogonFile();
   LastCallers();
   UpdateLastOnFile();

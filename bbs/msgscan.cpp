@@ -278,11 +278,11 @@ static std::string CreateLine(std::optional<Message>&& msg, const int msgnum) {
   std::string tmpbuf;
   const auto& h = msg->header();
   if (h.local() && h.from_usernum() == a()->sess().user_num()) {
-    tmpbuf = fmt::sprintf("|09[|11%d|09]", msgnum);
+    tmpbuf = fmt::sprintf("|08[|11%d|08]", msgnum);
   } else if (!h.local()) {
-    tmpbuf = fmt::sprintf("|09<|11%d|09>", msgnum);
+    tmpbuf = fmt::sprintf("|08<|11%d|08>", msgnum);
   } else {
-    tmpbuf = fmt::sprintf("|09(|11%d|09)", msgnum);
+    tmpbuf = fmt::sprintf("|08(|11%d|08)", msgnum);
   }
   std::string line = "       ";
   if (h.storage_type() == 2) {
@@ -298,7 +298,7 @@ static std::string CreateLine(std::optional<Message>&& msg, const int msgnum) {
   const auto tmpbuf_size = size_without_colors(tmpbuf);
   line.resize(std::max<int>(0, 9 - tmpbuf_size));
   line += tmpbuf;
-  line += "|11 ";
+  line += "|15 ";
   if ((h.unvalidated() || h.deleted()) && !lcs()) {
     line += "<<< NOT VALIDATED YET >>>";
   } else {
@@ -313,7 +313,7 @@ static std::string CreateLine(std::optional<Message>&& msg, const int msgnum) {
     }
     line += std::string(51 - size_without_colors(line), ' ');
     if (okansi()) {
-      line += "|09\xB3|10 ";
+      line += "|08\xB3|09 ";
     } else {
       line += "| ";
     }
@@ -341,7 +341,7 @@ static void display_title_new(const std::vector<std::string>& lines, const FullS
   bout.goxy(1, i + fs.lines_start());
   const auto& l = wwiv::stl::at(lines, i);
   if (selected) {
-    bout.outstr("|17|12>");
+    bout.outstr("|59|12>"); // doug test if not back to 17
   } else {
     bout.outstr("|16|#0 ");
   }
@@ -423,7 +423,7 @@ static ReadMessageResult HandleListTitlesFullScreen(int& msgnum, MsgScanOption& 
 
     if (need_redraw) {
       fs.ClearCommandLine();
-      fs.PutsCommandLine("|#9(|#2Q|#9=Quit, |#2?|#9=Help): ");
+      fs.PutsCommandLine("|#9[|#1Q|#9]=|#2Quit, |#9[|#1?|#9]=|#2Help|#9: ");
     }
     need_redraw = false;
     auto key = bin.bgetch_event(

@@ -851,10 +851,10 @@ static void update_user_config_screen(uploadsrec* u, int which) {
       "White   "
   };
 
-  const auto color_background = static_cast<uint8_t>(Color::BLUE) << 4;
-  auto color_selected = static_cast<uint8_t>(Color::LIGHTRED) | color_background;
+  const auto color_background = static_cast<uint8_t>(Color::BLACK) << 4;
+  auto color_selected = static_cast<uint8_t>(Color::LIGHTGREEN) | color_background;
   auto color_notselected = static_cast<uint8_t>(Color::BLACK) | color_background;
-  const auto color_colortext = static_cast<uint8_t>(Color::LIGHTCYAN) | color_background;
+  const auto color_colortext = static_cast<uint8_t>(Color::LIGHTGRAY) | color_background;
   auto& lpo = a()->user()->data.lp_options;
   auto& lpc = a()->user()->data.lp_colors;
 

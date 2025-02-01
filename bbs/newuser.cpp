@@ -420,6 +420,7 @@ void input_pw(User* pUser) {
   do {
     ok = true;
     password.clear();
+    bout.cls();
     bout.nl();
     password = bin.input_password("|#3Please enter a new password, 3-8 chars.\r\n", 8);
 
@@ -693,6 +694,9 @@ void VerifyNewUserPassword() {
     bout.nl(1);
     bout.outstr("|#9Please write down this information, and enter your password for verification.\r\n");
     bout.outstr("|#9You will need to know this password in order to change it to something else.\r\n\n");
+    bout.nl(2);
+    bout.pausescr();
+    bout.cls();
     const auto password = bin.input_password(bout.lang().value("PW_PROMPT"), 8);
     if (password == a()->user()->password()) {
       ok = true;

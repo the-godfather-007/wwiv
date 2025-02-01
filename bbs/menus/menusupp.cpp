@@ -236,25 +236,28 @@ void KillEMail() {
   }
 }
 
-void LastCallers() {
+ void LastCallers() {
   if (a()->user()->clear_screen()) bout.cls();
   bout.nl(2);
-  bout.print("|#1Last few callers to |#5{}|#7: |#0\r\n", a()->config()->system_name() );
-  bout.nl(2);
+    bout.printfile(LASTONHEADER_NOEXT);
+//  bout.print("|#1Last few callers to |#5{}|#7: |#0\r\n", a()->config()->system_name() );
+  bout.nl();
   if (a()->HasConfigFlag(OP_FLAGS_SHOW_CITY_ST) &&
       a()->config()->newuser_config().use_address_city_state != newuser_item_type_t::unused) {
-    bout.outstr("|#2Number Name/Handle               Time  Date  City            ST Cty Modem    ##\r\n");
+    bout.outstr("|03Number Name/Handle               Time  Date  City            ST Cty Modem    ##|08\r\n");
   } else {
-    bout.outstr("|#2Number Name/Handle               Language   Time  Date  Speed                ##\r\n");
+    bout.outstr("|03Number Name/Handle               Language   Time  Date  Speed                ##|08\r\n");
   }
-  const char filler_char = okansi() ? '\xCD' : '=';
-  bout.print("|#7{}\r\n", std::string(79, filler_char));
+  const char filler_char = okansi() ? '\xC4' : '=';
+  bout.print("|#9{}\r\n", std::string(79, filler_char));
+  bout.outstr("|15");
   bout.printfile(LASTON_TXT);
-  bout.print("|#7{}\r\n", std::string(79, filler_char));
+  bout.print("|#9{}\r\n", std::string(79, filler_char));
   bout.nl();
   bout.pausescr();
+  bout.cls();
 
-  // InterBBS Last Callers MOD
+  // InterBBS Last Callers MOD was #7 above not 08
   for (const auto& n : a()->nets().networks()) {
     auto s1 = FilePath(n.dir, LASTON_TXT);
     if (File::Exists(s1)) {
@@ -264,7 +267,61 @@ void LastCallers() {
     }
   // InterBBS Last Callers MOD ends here
 
-}
+} 
+
+/*  void LastCallers() {
+    if (a()->user()->clear_screen()) bout.cls();
+    bout.nl(2);
+      bout.printfile(LASTONHEADER_NOEXT);
+//    bout.print("|#1Last few callers to |#5{}|#7: |#0\r\n", a()->config()->system_name());
+    bout.nl();
+    if (a()->HasConfigFlag(OP_FLAGS_SHOW_CITY_ST) &&
+        a()->config()->newuser_config().use_address_city_state != newuser_item_type_t::unused) {
+        bout.outstr("|#2Number Name/Handle              Time Date City           ST Cty Modem   ##\r\n");
+    } else {
+        bout.outstr("|#2Number Name/Handle              Language  Time Date Speed             ##\r\n");
+    }
+    const char filler_char = okansi() ? '\xCD' : '=';
+    bout.print("|#7{}\r\n", std::string(79, filler_char));
+
+    TextFile laston_file(FilePath(a()->config()->gfilesdir(), LASTON_TXT), "r");
+    int terminal_width = a()->user()->screen_width() - 1;
+    int padding = (terminal_width - 10) / 10; // Calculate padding for each data point
+    std::string line;
+    int line_count = 0;
+
+    while (line_count < 10 && laston_file.ReadLine(&line)) {
+        line = trim_to_fit(line, terminal_width);
+        std::string output_line;
+        int pos = 0;
+
+        for (char c : line) {
+            output_line.push_back(c);
+            if (pos % padding == 0 && pos > 0) {
+                output_line += " B3 "; // Add ANSI character B3 after each data point
+            }
+            pos++;
+        }
+
+        bout.print("|#1%-*.*s\r\n", terminal_width, terminal_width, output_line.c_str());
+        bout.print("|#7{}\r\n", std::string(79, filler_char)); // Ensure B3 lines stay straight
+        line_count++;
+    }
+
+    bout.nl();
+    bout.pausescr();
+
+    // InterBBS Last Callers MOD
+    for (const auto& n : a()->nets().networks()) {
+        auto s1 = FilePath(n.dir, LASTON_TXT);
+        if (File::Exists(s1)) {
+            bout.printfile_path(s1);
+            bout.pausescr();
+        }
+    }
+    // InterBBS Last Callers MOD ends here
+} */
+
 
 void ReadEMail() {
   readmail(false);

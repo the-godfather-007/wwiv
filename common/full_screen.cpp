@@ -84,9 +84,9 @@ void FullScreenView::ClearMessageArea() {
 
 void FullScreenView::DrawTopBar() {
   bout_.goxy(1, num_header_lines_ + 1);
-  bout_.print("|#7{:c}{}{:c}", static_cast<unsigned char>(198),
-              std::string(std::max<int>(40, screen_width_) - 2, static_cast<unsigned char>(205)),
-              static_cast<unsigned char>(181));
+  bout_.print("|16|08{:c}{}{:c}", static_cast<unsigned char>(196),
+              std::string(std::max<int>(40, screen_width_) - 2, static_cast<unsigned char>(196)),
+              static_cast<unsigned char>(196));
 }
 
 void FullScreenView::DrawBottomBar(const std::string& text) {
@@ -95,9 +95,9 @@ void FullScreenView::DrawBottomBar(const std::string& text) {
   const auto saved_color = bout.curatr();
   auto at_exit = finally([=] { bout.setc(saved_color); });
 
-  bout_.print("|09{:c}{}{:c}", static_cast<unsigned char>(198),
-              std::string(screen_width_ - 2, static_cast<unsigned char>(205)),
-              static_cast<unsigned char>(181));
+  bout_.print("|16|08{:c}{}{:c}", static_cast<unsigned char>(196),
+              std::string(screen_width_ - 2, static_cast<unsigned char>(196)),
+              static_cast<unsigned char>(196));
 
   if (text.empty()) {
     return;
@@ -105,8 +105,8 @@ void FullScreenView::DrawBottomBar(const std::string& text) {
 
   const auto x = screen_width_ - 10 - ssize(text);
   bout_.goxy(x, y);
-  bout_.print("|09{:c}|17|14 {} |16|09{:c}", static_cast<unsigned char>(181), text,
-              static_cast<unsigned char>(198));
+  bout_.print("|16|08{:c}|#4 {} |16|08{:c}|08", static_cast<unsigned char>(180), text,
+              static_cast<unsigned char>(195));
 }
 
 void FullScreenView::GotoContentAreaTop() { bout_.goxy(1, num_header_lines_ + 2); }

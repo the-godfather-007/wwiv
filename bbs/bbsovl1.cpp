@@ -212,7 +212,7 @@ void feedback(bool bNewUserFeedback) {
 
   if (bNewUserFeedback) {
     const auto title =
-        fmt::format("|#1Validation Feedback (|#6{}|#2 slots left|#1)",
+        fmt::format("|#4Validation Feedback (|#4{}|#4 slots left|#1)",
                      a()->config()->max_users() - a()->status_manager()->user_count());
     // We disable the fsed here since it was hanging on some systems.  Not sure why
     // but it's better to be safe -- Rushfan 2003-12-04
