@@ -55,6 +55,8 @@ void read_automessage() {
   const auto current_status = a()->status_manager()->get_status();
   const auto anonymous = current_status->automessage_anon();
 
+  // bout.printfile(AUTOMSG_NOEXT); //Doug
+
   TextFile autoMessageFile(FilePath(a()->config()->gfilesdir(), AUTO_MSG), "rt");
   std::string line;
   if (!autoMessageFile.IsOpen() || !autoMessageFile.ReadLine(&line)) {
@@ -74,6 +76,7 @@ void read_automessage() {
       authorName = ">UNKNOWN<";
     }
   }
+  bout.printfile(AUTOMSG_NOEXT); //Doug
   bout.print("\r\n|#9Auto message by: |#2{}|#0\r\n\n", authorName);
 
   auto line_number = 0;

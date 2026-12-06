@@ -848,7 +848,7 @@ void logon() {
     DisplayLastNetInfo();  // Morgul Added
   }
   PrintUserSpecificFiles();
-
+//  bout.printfile(AUTOMSG_NOEXT); //auto message doug
   read_automessage();
   a()->sess().SetLogonTime();
   a()->UpdateTopScreen();

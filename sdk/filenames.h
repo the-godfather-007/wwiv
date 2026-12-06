@@ -27,6 +27,7 @@
 #define ATTACH_DAT "attach.dat"
 #define ARCHIVER_DAT "archiver.dat"
 #define AUTO_MSG "auto.msg"
+#define AUTOMSG_NOEXT "automsg"
 #define ASV_NOEXT "asv"
 
 #define BBSDATA_NET "bbsdata.net"
