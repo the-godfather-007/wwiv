@@ -16,14 +16,16 @@
 /*    language governing permissions and limitations under the License.   */
 /**************************************************************************/
 #include "sdk/files/diz.h"
-
+#include <algorithm>
 #include "core/file.h"
 #include "core/log.h"
 #include "core/strings.h"
 #include "core/textfile.h"
 #include <utility>
 
-static const char* invalid_chars = "Ú¿ÀÙÄ³Ã´ÁÂÉ»È¼ÍºÌ¹ÊËÕ¸Ô¾Í³ÆµÏÑÖ·Ó½ÄºÇ¶ÐÒÅÎØ×°±²ÛßÜÝÞ";
+// CP437 box drawing and block characters, written as escapes so the file
+// stays ASCII (MSVC compiles with /utf-8, required by fmt 11+).
+static const char* invalid_chars = "\xda\xbf\xc0\xd9\xc4\xb3\xc3\xb4\xc1\xc2\xc9\xbb\xc8\xbc\xcd\xba\xcc\xb9\xca\xcb\xd5\xb8\xd4\xbe\xcd\xb3\xc6\xb5\xcf\xd1\xd6\xb7\xd3\xbd\xc4\xba\xc7\xb6\xd0\xd2\xc5\xce\xd8\xd7\xb0\xb1\xb2\xdb\xdf\xdc\xdd\xde";
 
 wwiv::sdk::files::Diz::Diz(std::string description, std::string extended_description)
     : description_(std::move(description)), extended_description_(std::move(extended_description)) {}
@@ -75,7 +77,8 @@ std::optional<wwiv::sdk::files::Diz> wwiv::sdk::files::DizParser::parse(
   }
   // Save off the first non empty line.
   const auto first_real_line = iter;
-  if (lines.empty()) {
+  // iter == end covers an empty file and a file of only blank lines.
+  if (iter == end) {
     VLOG(1) << "DizParser::parse: lines empty";
     return std::nullopt;
   }
@@ -89,10 +92,19 @@ std::optional<wwiv::sdk::files::Diz> wwiv::sdk::files::DizParser::parse(
         }
       }
       if (!valid_desc(ss)) {
-        do {
-          ++iter;
+        // The old do/while incremented, then dereferenced *iter, then
+        // checked iter != end, so a DIZ with no letter-bearing line
+        // (only punctuation, digits, or box-drawing) read past the end.
+        for (++iter; iter != end; ++iter) {
           ss = *iter;
-        } while (!valid_desc(ss) && iter != end);
+          if (valid_desc(ss)) {
+            break;
+          }
+        }
+        if (iter == end) {
+          VLOG(1) << "Description is empty, failed to parse.";
+          return std::nullopt;
+        }
       }
     }
     if (!ss.empty() && ss.back() == '\r') {
@@ -121,4 +133,52 @@ std::optional<wwiv::sdk::files::Diz> wwiv::sdk::files::DizParser::parse(
   }
 
   return {Diz(description, ext)};
+}
+
+static constexpr const char* kFileIdDiz = "FILE_ID.DIZ";
+static constexpr const char* kDescSdi = "DESC.SDI";
+
+bool wwiv::sdk::files::is_diz_filename(const std::string& filename) {
+  return strings::iequals(filename, kFileIdDiz) || strings::iequals(filename, kDescSdi);
+}
+
+// Returns all of the description files in dir, whatever their case.
+static std::vector<std::filesystem::path> diz_files_in(const std::filesystem::path& dir) {
+  std::vector<std::filesystem::path> result;
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code ec2;
+    if (it->is_regular_file(ec2) &&
+        wwiv::sdk::files::is_diz_filename(it->path().filename().string())) {
+      result.push_back(it->path());
+    }
+  }
+  return result;
+}
+
+int wwiv::sdk::files::remove_diz_files(const std::filesystem::path& dir) {
+  auto count = 0;
+  for (const auto& p : diz_files_in(dir)) {
+    std::error_code ec;
+    if (std::filesystem::remove(p, ec)) {
+      ++count;
+    } else {
+      LOG(WARNING) << "Unable to remove old description file: " << p << ": " << ec.message();
+    }
+  }
+  return count;
+}
+
+std::optional<std::filesystem::path>
+wwiv::sdk::files::find_diz_file(const std::filesystem::path& dir) {
+  std::optional<std::filesystem::path> sdi;
+  for (const auto& p : diz_files_in(dir)) {
+    if (strings::iequals(p.filename().string(), kFileIdDiz)) {
+      return p;
+    }
+    if (!sdi) {
+      sdi = p;
+    }
+  }
+  return sdi;
 }

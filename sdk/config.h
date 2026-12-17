@@ -49,6 +49,7 @@ struct newuser_config_t {
   newuser_item_type_t use_birthday{newuser_item_type_t::required};
   newuser_item_type_t use_computer_type{newuser_item_type_t::required};
   newuser_item_type_t use_email_address{newuser_item_type_t::required};
+  newuser_item_type_t first_last_name_required{newuser_item_type_t::required};
 };
 
 struct system_toggles_t {
@@ -68,6 +69,20 @@ struct message_color_config_t {
 /** Configuration for various color codes to use in WWIV. */
 struct color_config_t {
   message_color_config_t msg;
+};
+
+// Spell check in the full screen editor (FSED).
+struct spell_config_t {
+  // Is spell check available on this BBS.
+  bool enabled{true};
+  // Run spell check when a message is saved (for users who have it on).
+  bool check_on_save{true};
+  // Default Hunspell dictionary name, i.e. en_US for en_US.aff/en_US.dic.
+  std::string dictionary{"en_US"};
+  // Optional directory to search first for dictionaries (relative paths are
+  // relative to {bbsdir}). {bbsdir}/dict and, except on Windows, the system
+  // directories are searched after it.
+  std::string dict_dir;
 };
 
 struct validation_config_t {
@@ -191,6 +206,9 @@ struct config_t {
 
   // Color configuration
   color_config_t colors;
+
+  // FSED spell check
+  spell_config_t spell;
 };
 
 class Config final  : public BbsDirectories {
@@ -347,6 +365,10 @@ public:
   // System Colors.
   [[nodiscard]] color_config_t& colors() { return config_.colors; }
 
+  // FSED spell check settings.
+  [[nodiscard]] spell_config_t& spell() { return config_.spell; }
+  [[nodiscard]] const spell_config_t& spell() const { return config_.spell; }
+
   void newuser_password(const std::string&);
   // New User restrictions given by default when they sign up.
   [[nodiscard]] uint16_t newuser_restrict() const { return config_.newuser_restrict; }
@@ -376,6 +398,18 @@ public:
   /** Is WWIVBasic package wwiv.os enabled */
   [[nodiscard]] bool script_package_os_enabled() const noexcept;
   void script_package_os_enabled(bool) noexcept;
+  /** Is WWIVBasic package wwiv.msg (read-only message areas) enabled; on by default */
+  [[nodiscard]] bool script_package_msg_enabled() const noexcept;
+  void script_package_msg_enabled(bool) noexcept;
+  /** May wwiv.msg post and delete messages; off by default */
+  [[nodiscard]] bool script_package_msg_write_enabled() const noexcept;
+  void script_package_msg_write_enabled(bool) noexcept;
+  /** Is WWIVBasic package wwiv.user (the caller and public user details) enabled; on by default */
+  [[nodiscard]] bool script_package_user_enabled() const noexcept;
+  void script_package_user_enabled(bool) noexcept;
+  /** Is WWIVBasic package wwiv.files (read-only file areas) enabled; on by default */
+  [[nodiscard]] bool script_package_files_enabled() const noexcept;
+  void script_package_files_enabled(bool) noexcept;
 
   /** Modern header */
   [[nodiscard]] config_header_t& header() { return config_.header; }

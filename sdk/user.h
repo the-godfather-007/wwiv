@@ -47,6 +47,7 @@ static constexpr uint32_t unused_cfl_times_a_day_dloaded = 0x00000100;
 static constexpr uint32_t unused_cfl_days_between_dloads = 0x00000200;
 static constexpr uint32_t cfl_description = 0x00000400;
 static constexpr uint32_t cfl_header = 0x80000000;
+static constexpr uint32_t cfl_enable = 0x10000000;
 
 namespace wwiv::sdk {
 struct validation_config_t;
@@ -634,6 +635,14 @@ class User final {
     data.bwcolors[nColor] = static_cast<uint8_t>(n);
   }
 
+  /**
+   * Resets any color or b&w color slot that is zero (black on black)
+   * to the matching new-user default, leaving other slots unchanged.
+   * Returns true if any color was changed.
+   */
+  bool fix_zeroed_colors(const std::vector<uint8_t>& newuser_colors,
+                         const std::vector<uint8_t>& newuser_bwcolors);
+
   [[nodiscard]] int votes(int vote_num) const {
     return data.votes[vote_num];
   }
@@ -1046,6 +1055,20 @@ class User final {
    * Returns the upload/download ratio.
    */
   [[nodiscard]] float ratio() const;
+
+  /**
+   * Copies the fields a sysop can change from outside this session (in
+   * wwivconfig or the ! validator) from 'source', which is this user's record
+   * as it is on disk, into this user. Everything else, including the counters
+   * and preferences this session changes, keeps its in-memory value.
+   *
+   * Rule for name and password: both are taken from disk. Only a sysop edit
+   * writes the readuser.wwiv semaphore that triggers this merge, so the disk
+   * copy is the sysop's intended value. The user's own password change is
+   * saved to disk when Defaults exits, so it is not lost unless the sysop
+   * saved an older copy of the record from wwivconfig.
+   */
+  void copy_sysop_editable_fields_from(const User& source);
 
   ///////////////////////////////////////////////////////////////////////////
   // Static Helper Methods

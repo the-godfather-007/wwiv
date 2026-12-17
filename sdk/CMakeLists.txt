@@ -89,8 +89,10 @@ set(test_sources
   "names_test.cpp"
   "phone_numbers_test.cpp"
   "qscan_test.cpp"
+  "ssm_test.cpp"
   "subxtr_test.cpp"
   "user_test.cpp"
+  "wwivd_config_test.cpp"
 
   "acs/ar_test.cpp"
   "acs/expr_test.cpp"
@@ -130,7 +132,7 @@ add_executable(sdk_tests ${test_sources})
 set_max_warnings(sdk_tests)
 target_link_libraries(sdk_tests core core_fixtures GTest::gtest sdk sdk_fixtures)
 
-gtest_discover_tests(sdk_tests)
+gtest_discover_tests(sdk_tests EXTRA_ARGS "--wwiv_testdata=${CMAKE_CURRENT_SOURCE_DIR}/testdata")
 
 
 endif()

@@ -38,6 +38,8 @@ public:
   common::FullScreenView& fs();
   [[nodiscard]] int max_view_lines() const override { return max_view_lines_; }
   [[nodiscard]] int max_view_columns() const override { return max_view_columns_; }
+  // True when editing a plain file (not a message).
+  [[nodiscard]] bool file() const noexcept { return file_; }
   // Draws the current line without colors, and redraws the previous
   // line with colors.
   void draw_current_line(FsedModel& e, int previous_line);
@@ -57,6 +59,11 @@ public:
   void gotoxy(const FsedModel& ed) override;
   void ClearCommandLine();
   void macro(wwiv::common::Context& ctx, int cc);
+  // Forget the last-drawn status bar so the next draw_bottom_bar writes it.
+  void invalidate_bottom_bar();
+  // Force the next invalidate to repaint the whole frame (header, bars
+  // and every visible row), e.g. once after a paste burst drains.
+  void invalidate_frame() { frame_dirty_ = true; }
 
   // Top editor line number visible in the viewport.
   int top_line_{0};
@@ -70,10 +77,19 @@ private:
   int max_view_columns_;
   common::MessageEditorData& data_;
   bool file_{false};
-  //  Saved positions for the bottom bar caching.
+  // Saved state for the bottom bar cache.  -1 means invalid / must redraw.
   int sx{-1};
   int sy{-1};
   int sl{-1};
+  ins_ovr_mode_t smode_{ins_ovr_mode_t::ins};
+  bool sdebug_{false};
+  int sline_color_{-1};
+  // Full-frame repaint state.  A scroll (top_line changed since the last
+  // full paint) or an explicit invalidate_frame() repaints everything;
+  // otherwise only the invalidated rows are written.
+  void repaint_frame(FsedModel& e);
+  bool frame_dirty_{true};
+  int painted_top_line_{-1};
 };
 
 }

@@ -267,5 +267,5 @@ void do_legacy_automessage() {
       break;
     default: break;
     }
-  } while (!done);
+  } while (!done && !a()->sess().hangup());
 }

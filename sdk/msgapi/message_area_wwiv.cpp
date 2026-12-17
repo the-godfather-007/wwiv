@@ -142,13 +142,8 @@ int WWIVMessageArea::FindUserMessages(const std::string&) {
   return 0;
 }
 
-int WWIVMessageArea::number_of_messages() {
-  DataFile<postrec> sub(sub_filename_);
-  if (!sub) {
-    // TODO: throw exception
-    return 0;
-  }
-
+// The number of messages in the open sub file.
+static int CountMessages(DataFile<postrec>& sub) {
   const auto file_num_records = static_cast<int>(sub.number_of_records());
   const auto wwiv_header = ReadHeader(sub);
   if (!wwiv_header->initialized()) {
@@ -162,6 +157,15 @@ int WWIVMessageArea::number_of_messages() {
     return std::min(msgs, file_num_records);
   }
   return msgs;
+}
+
+int WWIVMessageArea::number_of_messages() const {
+  DataFile<postrec> sub(sub_filename_);
+  if (!sub) {
+    // TODO: throw exception
+    return 0;
+  }
+  return CountMessages(sub);
 }
 
 std::optional<wwiv_parsed_text_fieds> WWIVMessageArea::ParseMessageText(const postrec& header,
@@ -205,6 +209,11 @@ std::optional<wwiv_parsed_text_fieds> WWIVMessageArea::ParseMessageText(const po
     return {r};
   }
 
+  // Like the BBS's reader (read_type2_message), skip the line endings that
+  // follow the date line. A line of spaces or tabs is text, not a line ending.
+  while (it != std::end(lines) && it->find_first_not_of('\r') == std::string::npos) {
+    ++it;
+  }
   for (; it != std::end(lines); ++it) {
     auto line = StringTrim(*it);
     if (!line.empty() && line.front() == CD) {
@@ -215,23 +224,34 @@ std::optional<wwiv_parsed_text_fieds> WWIVMessageArea::ParseMessageText(const po
     } else if (starts_with(line, "BY:")) {
       r.to = StringTrim(line.substr(3));
     } else {
-      // No more special lines, the rest is just text.
+      // No more special lines, the rest is just text. Keep it as the BBS's
+      // reader shows it: blank lines, leading and trailing spaces
+      // (paragraphs, quotes, ASCII art) stay; only the line endings and
+      // anything after the control-Z that ends the text go.
       for (; it != std::end(lines); ++it) {
         auto text_line = *it;
-        // Terminate the string with a control-Z.
+        // The text ends at a control-Z.
         const auto cz_pos = text_line.find(CZ);
-        if (cz_pos != std::string::npos) {
-          text_line = text_line.substr(0, cz_pos);
+        const auto at_end = cz_pos != std::string::npos;
+        if (at_end) {
+          text_line.resize(cz_pos);
         }
         // Trim all remaining nulls.
         const auto null_pos = text_line.find(static_cast<char>(0));
         if (null_pos != std::string::npos) {
           text_line.resize(null_pos);
         }
-        StringTrim(&text_line);
-        if (!text_line.empty()) {
+        if (!text_line.empty() && text_line.back() == '\r') {
+          text_line.pop_back();
+        }
+        // A control-Z at the start of a line ends the text without adding a
+        // line.
+        if (!at_end || !text_line.empty()) {
           r.text += text_line;
           r.text += "\r\n";
+        }
+        if (at_end) {
+          break;
         }
       }
       break;
@@ -241,18 +261,17 @@ std::optional<wwiv_parsed_text_fieds> WWIVMessageArea::ParseMessageText(const po
 }
 
 std::optional<Message> WWIVMessageArea::ReadMessage(int message_number) {
-  const auto num_messages = number_of_messages();
   if (message_number < 1) {
     return std::nullopt;
   }
-  if (message_number > num_messages) {
-    message_number = num_messages;
-  }
-
+  // One open of the sub file for both the count and the header.
   DataFile<postrec> sub(sub_filename_);
   if (!sub) {
     // TODO: throw exception
     return std::nullopt;
+  }
+  if (const auto num_messages = CountMessages(sub); message_number > num_messages) {
+    message_number = num_messages;
   }
   postrec header{};
   sub.Read(message_number, &header);
@@ -363,6 +382,25 @@ int WWIVMessageArea::DeleteExcess() {
   return result;
 }
 
+// The BBS only looks at the last 28 posts for one waiting on network
+// validation, so do the same.
+static constexpr int kPendingNetworkPostsToCheck = 28;
+
+bool WWIVMessageArea::HasPendingNetworkPost() const {
+  DataFile<postrec> sub(sub_filename_);
+  if (!sub) {
+    return false;
+  }
+  const auto num_messages = CountMessages(sub);
+  for (auto i = num_messages; i >= 1 && i > num_messages - kPendingNetworkPostsToCheck; i--) {
+    postrec p{};
+    if (sub.Read(i, &p) && (p.status & status_pending_net)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool has_ftn_network(const std::vector<subboard_network_data_t>& sub_nets,
                             const std::vector<Network>& nets) {
   for (const auto& x : sub_nets) {
@@ -380,7 +418,6 @@ bool WWIVMessageArea::AddMessage(Message& message, const MessageAreaOptions& opt
 
   const auto& header = message.header();
   auto p = header.data();
-  p.anony = 0;
   p.msg = m;
   p.ownersys = header.from_system();
   p.owneruser = header.from_usernum();
@@ -409,10 +446,10 @@ bool WWIVMessageArea::AddMessage(Message& message, const MessageAreaOptions& opt
     // still add these FTN kludges in all message types.
     const auto control_d_zero = fmt::sprintf("%c0", CD);
     auto to_name = message.header().to();
-    if (!to_name.empty() && to_name != "All" && has_ftn) {
-      // Only add this if we're sending this out to the network from the
-      // SDK, otherwise whomever is doing that should do so.
-      ss << control_d_zero << "FidoAddr: " << message.header().to() << crlf;    
+    if (!to_name.empty() && !iequals(to_name, "All") && has_ftn) {
+      // The "To:" name of the post on an FTN sub; networkf exports it as the
+      // FTN To: user.
+      ss << control_d_zero << "FidoAddr: " << to_name << crlf;
     }
     auto title = message.header().title();
     if (!title.empty() && title.front() != '"' && !has_ftn && options.add_re_and_by_line) {
@@ -429,26 +466,27 @@ bool WWIVMessageArea::AddMessage(Message& message, const MessageAreaOptions& opt
   // if (a()->user()->restrict_validate()) {
   //  p.status |= status_unvalidated;
   //}
-  // If we need network validation, then mark it as such.
-  // We force the issue here if it wasn't already done.
-  if (!sub_.nets.empty()) {
-    if (sub_.anony & anony_val_net && !header.pending_network()) {
+  // A new post from this BBS goes out on the sub's networks, or waits for the
+  // sysop to validate it if the sub needs that.  A post that came in from a
+  // network (send_post_to_network is false) keeps the status its caller gave
+  // it: network2 decides whether it is held for validation.
+  auto send_to_network = false;
+  if (!sub_.nets.empty() && options.send_post_to_network) {
+    const auto needs_validation =
+        (sub_.anony & anony_val_net) && !options.skip_network_validation;
+    if (needs_validation) {
       p.status |= status_pending_net;
-      UserManager um(wwiv_api_->config());
-      SSM ssm(wwiv_api_->config(), um);
-      ssm.send_local(1, StrCat("Unvalidated net posts on: ", sub_.name));
-    } else if (options.send_post_to_network) {
-      LOG(INFO) << "** Sending the newly added message out on all of the networks.";
-      auto net = *sub_.nets.begin();
-      // Create a base packet from the 1st network entry.
-      auto packet = create_packet_from_wwiv_message(message, net.stype, {});
-      // Send the packet to everyone who needs is.
-      send_post_to_subscribers(wwiv_api_->network(), net.net_num, net.stype, sub_, packet, {},
-                               subscribers_send_to_t::all_subscribers);
     } else {
-      VLOG(1) << "Not sending message to the network";
+      // valscan only looks on subs that need validation, so a post marked
+      // pending anywhere else would never be sent.
+      p.status &= ~status_pending_net;
+      send_to_network = true;
     }
   }
+  // As the BBS does: the sysop is told only about the first post waiting for
+  // network validation.  Look before this post is added, so it isn't counted.
+  const auto notify_sysop =
+      !sub_.nets.empty() && (p.status & status_pending_net) && !HasPendingNetworkPost();
 
   // Set the text to be in WWIV Message Base Format.
   // FROM<CRLF>DATE<CRLF>TEXT
@@ -470,11 +508,28 @@ bool WWIVMessageArea::AddMessage(Message& message, const MessageAreaOptions& opt
     return false;
   }
   p.msg = msg.value();
-  auto result = add_post(p);
-  if (result) {
-    DeleteExcess();
+  if (!add_post(p)) {
+    return false;
   }
-  return result;
+  DeleteExcess();
+
+  // Only once the post is saved: a post that couldn't be saved here isn't
+  // sent out, nor is the sysop told about it.
+  if (notify_sysop) {
+    UserManager um(wwiv_api_->config());
+    SSM ssm(wwiv_api_->config(), um);
+    ssm.send_local(1, StrCat("Unvalidated net posts on: ", sub_.name));
+  }
+  if (send_to_network) {
+    LOG(INFO) << "** Sending the newly added message out on all of the networks.";
+    const auto& net = sub_.nets.front();
+    // Create a base packet from the 1st network entry; send_post_to_subscribers
+    // sends it on every network the sub is carried on.
+    auto packet = create_packet_from_wwiv_message(message, net.stype, {});
+    send_post_to_subscribers(wwiv_api_->network(), net.net_num, net.stype, sub_, packet, {},
+                             subscribers_send_to_t::all_subscribers);
+  }
+  return true;
 }
 
 bool WWIVMessageArea::DeleteMessage(int message_number) {

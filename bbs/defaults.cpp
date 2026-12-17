@@ -31,6 +31,7 @@
 #include "bbs/mmkey.h"
 #include "bbs/msgbase1.h"
 #include "bbs/newuser.h"
+#include "bbs/personal_info.h"
 #include "bbs/sysoplog.h"
 #include "bbs/utility.h"
 #include "bbs/xfer.h"
@@ -39,12 +40,15 @@
 #include "common/input.h"
 #include "common/output.h"
 #include "core/strings.h"
+#include "fsed/spell.h"
+#include "fsed/spell_config.h"
 #include "fmt/printf.h"
 #include "local_io/keycodes.h"
 #include "local_io/local_io.h"
 #include "local_io/wconstants.h"
 #include "menus/config_menus.h"
 #include "sdk/filenames.h"
+#include "sdk/menus/menu_set.h"
 #include "sdk/names.h"
 #include "sdk/usermanager.h"
 #include "sdk/files/dirs.h"
@@ -121,6 +125,63 @@ static std::string GetMailBoxStatus() {
   return StrCat("Forward to ", a()->names()->UserName(a()->user()->forward_usernum()));
 }
 
+// Spell check only works in the internal full screen editor, and only when
+// this build has Hunspell.
+static bool spell_check_option_available() {
+  return wwiv::fsed::spell_check_compiled_in() && okansi() && a()->IsUseInternalFsed() &&
+         a()->config()->spell().enabled;
+}
+
+static std::string spell_check_status() {
+  const auto c =
+      wwiv::fsed::load_spell_user_config(a()->config()->datadir(), a()->sess().user_num());
+  if (!c.enabled) {
+    return "Off";
+  }
+  const auto dict = wwiv::fsed::resolve_spell_dictionary(
+      c.dictionary, a()->sess().current_menu_set().menu_set.dictionary,
+      a()->config()->spell().dictionary);
+  return fmt::format("On ({})", dict);
+}
+
+static void change_spell_check() {
+  const auto& datadir = a()->config()->datadir();
+  const auto usernum = a()->sess().user_num();
+  auto c = wwiv::fsed::load_spell_user_config(datadir, usernum);
+  bout.nl();
+  bout.outstr("|#5Spell check messages when you save in the full screen editor? ");
+  // Enter keeps the current setting: yesno() means Enter is No, noyes() Yes.
+  c.enabled = c.enabled ? bin.noyes() : bin.yesno();
+  if (c.enabled) {
+    const auto& board = a()->config()->spell();
+    const auto def = wwiv::fsed::resolve_spell_dictionary(
+        "", a()->sess().current_menu_set().menu_set.dictionary, board.dictionary);
+    bout.nl();
+    bout.print("|#9Dictionary to use (|#2Enter|#9 for the default: |#2{}|#9)\r\n", def);
+    bout.outstr("|#9: ");
+    auto d = StringTrim(bin.input_text(c.dictionary, 32));
+    if (d.empty() || d == def) {
+      c.dictionary.clear();
+    } else if (!wwiv::fsed::is_valid_spell_dictionary_name(d)) {
+      // Keep the dictionary they had, but still save the Yes/No answer.
+      bout.pl("|#6Invalid dictionary name, keeping the current one.");
+      bout.pausescr();
+    } else if (!wwiv::fsed::find_spell_dictionary(
+                   d, wwiv::fsed::spell_dictionary_search_path(board.dict_dir,
+                                                               a()->config()->root_directory()))) {
+      bout.print("|#6Dictionary {} is not installed on this BBS, keeping the current one.\r\n",
+                 d);
+      bout.pausescr();
+    } else {
+      c.dictionary = d;
+    }
+  }
+  if (!wwiv::fsed::save_spell_user_config(datadir, usernum, c)) {
+    bout.pl("|#6Unable to save your spell check settings.");
+    bout.pausescr();
+  }
+}
+
 static void print_cur_stat() {
   bout.cls();
   bout.litebar("Your Preferences");
@@ -164,7 +225,13 @@ static void print_cur_stat() {
                (a()->user()->has_flag(User::fullScreenReader) ? "Full-Screen" : "Traditional"));
   }
   bout.print("|#1I|#9) Internet Address  : |#2{}\r\n", inet_addr);
-  bout.pl("|#1K|#9) Configure Menus");
+  bout.pl("|#1O|#9) Personal info");
+  bout.print("|#1K|#9) Configure Menus                      ");
+  if (okansi()) {
+    bout.print("|#1L|#9) ListPlus Enabled   : |#2{}", YesNoString(a()->user()->data.lp_options & cfl_enable));
+  }
+  bout.nl();
+
   if (num_instances() > 1) {
     bout.print("|#1M|#9) Allow user msgs   : |#2{:<16} |#1N|#9) Configure QWK", YesNoString(!a()->user()->ignore_msgs()));
   }
@@ -179,6 +246,9 @@ static void print_cur_stat() {
   }
   bout.print("|#1U|#9) Use Msg AutoQuote : |#2{:<16} ", YesNoString(a()->user()->auto_quote()));
   bout.print("|#1W|#9) WWIV reg num      : |#2{}\r\n", wwiv_regnum);
+  if (spell_check_option_available()) {
+    bout.print("|#1P|#9) Spell check       : |#2{}\r\n", spell_check_status());
+  }
 
   bout.pl("|#1Q|#9) Quit to main menu");
 }
@@ -725,6 +795,11 @@ void change_email_address() {
   }
 }
 
+void change_personal_info() {
+  wwiv::bbs::BbsPersonalInfoIo io;
+  wwiv::bbs::change_personal_info(a()->context(), io);
+}
+
 void defaults(bool& need_menu_reload) {
   auto done = false;
   do {
@@ -735,11 +810,14 @@ void defaults(bool& need_menu_reload) {
     }
     bout.nl();
     bout.outstr("|#9Defaults: ");
-    std::string allowable = "Q?1234567BCDIKMNTUW";
+    std::string allowable = "Q?1234567BCDIKMNOTUW";
     if (okansi()) {
-      allowable.append("89AS");
+      allowable.append("89ALS");
       if (a()->fullscreen_read_prompt()) {
         allowable.push_back('G');
+      }
+      if (spell_check_option_available()) {
+        allowable.push_back('P');
       }
     }
     switch (const auto ch = onek(allowable, true); ch) {
@@ -803,11 +881,17 @@ void defaults(bool& need_menu_reload) {
       wwiv::bbs::menus::ConfigUserMenuSet("");
       need_menu_reload = true;
       break;
+    case 'L':
+      a()->user()->data.lp_options ^= cfl_enable;
+      break;
     case 'M':
       a()->user()->toggle_flag(User::noMsgs);
       break;
     case 'N':
       wwiv::bbs::qwk::qwk_config_user();
+      break;
+    case 'O':
+      change_personal_info();
       break;
     case 'S':
       a()->user()->toggle_flag(User::clearScreen);
@@ -820,6 +904,9 @@ void defaults(bool& need_menu_reload) {
       break;
     case 'W':
       enter_regnum();
+      break;
+    case 'P':
+      change_spell_check();
       break;
     }
   } while (!done && !a()->sess().hangup());

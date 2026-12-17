@@ -793,6 +793,11 @@
         },
         {
             "cat": "User",
+            "cmd": "colorconfig",
+            "help": "An alias for user:colors.\n  This alias is deprecated, please use user:colors."
+        },
+        {
+            "cat": "User",
             "cmd": "user:comptype",
             "help": "Allows the user to change their computer type"
         },
@@ -875,6 +880,11 @@
             "cat": "User",
             "cmd": "user:pause",
             "help": "Toggles pause on page"
+        },
+        {
+            "cat": "User",
+            "cmd": "user:personal_info",
+            "help": "Allows the user to view and change their personal info:\n  real name, address, phone numbers and callsign.  Only the items that are\n  not Unused in wwivconfig's New User Registration settings are shown"
         },
         {
             "cat": "User",

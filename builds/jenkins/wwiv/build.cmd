@@ -37,22 +37,26 @@ mkdir "%WWIV_RELEASE_DIR%"
 
 echo * Building WWIV
 cd "%CMAKE_BINARY_DIR%"
+@rem Off unless the caller turns it on (the GitHub release workflow does).
+if not defined WWIV_USE_COMPILER_CACHE set WWIV_USE_COMPILER_CACHE=OFF
+
 cmake -G "Ninja" -DCMAKE_BUILD_TYPE=Release ^
     -DWWIV_RELEASE=%WWIV_RELEASE% ^
     -DWWIV_ARCH=%WWIV_ARCH%  ^
     -DWWIV_BUILD_NUMBER=%BUILD_NUMBER% ^
     -DWWIV_DISTRO=%WWIV_DISTRO% ^
+    -DWWIV_INSTALL=ON ^
+    -DWWIV_ZIP_INSTALL_FILES=ON ^
+    -DWWIV_USE_COMPILER_CACHE=%WWIV_USE_COMPILER_CACHE% ^
+    -DWWIV_USE_FAST_LINKER=OFF ^
     %WORKSPACE% || exit /b
-
-echo "Copy CL32.DLL so tests can use it in post-config"
-copy /y/v %WORKSPACE%\install\platform\win32\cl32.dll "%CMAKE_BINARY_DIR%"
 
 cmake --build . --config Release || exit /b
 
 @echo =============================================================================
 @echo                           **** RUNNING TESTS ****
 @echo =============================================================================
-ctest --no-compress-output --output-on-failure -T Test 
+ctest -j8 --no-compress-output --output-on-failure -T Test 
 
 echo * Creating release Archive: %WWIV_RELEASE_ARCHIVE_FILE%
 cpack -G ZIP || exit /b 

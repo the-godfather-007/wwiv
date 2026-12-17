@@ -18,12 +18,15 @@
 /**************************************************************************/
 #include "bbs/exec_socket.h"
 
+#include "bbs/wwivfoss_inband.h"
+
 #include "core/file.h"
 #include "core/log.h"
 #include "core/net.h"
 #include "core/os.h"
 #include "core/strings.h"
 #include "fmt/format.h"
+#include <cerrno>
 #include <chrono>
 #include <string>
 
@@ -37,6 +40,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <poll.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #endif
@@ -56,7 +60,11 @@ static bool SetBlockingMode(SOCKET sock, bool blocking_mode) {
   return ioctlsocket(sock, FIONBIO, &nonblocking) == NO_ERROR;
 #else // _WIN32
   int flags = fcntl(sock, F_GETFL, 0 /* ignored */);
-  return fcntl(sock, F_SETFL, flags | O_NONBLOCK) != -1;
+  if (flags == -1) {
+    return false;
+  }
+  flags = blocking_mode ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK);
+  return fcntl(sock, F_SETFL, flags) != -1;
 #endif // _WIN32
 }
 
@@ -137,6 +145,9 @@ ExecSocket::ExecSocket(const std::filesystem::path& dir, uint16_t port, exec_soc
 }
 
 ExecSocket::~ExecSocket() {
+  if (client_socket_ != INVALID_SOCKET) {
+    closesocket(client_socket_);
+  }
   if (server_socket_ != -1) {
     closesocket(server_socket_);
   }
@@ -185,60 +196,342 @@ bool ExecSocket::process_still_active(EXEC_SOCKET_HANDLE h) {
   }
   return true;
 #elif defined(__unix__)
-  int status_code = 0;
-  pid_t wp = waitpid(h, &status_code, WNOHANG);
-  if (wp == -1 || wp > 0) {
-    // -1 means error and >0 is the pid
-    VLOG(2) << "waitpid returned: " << wp << "; errno: " << errno;
-    if (WIFEXITED(status_code)) {
-      VLOG(1) << "child exited with code: " << WEXITSTATUS(status_code);
-      return false;
-    }
-    if (WIFSIGNALED(status_code)) {
-      VLOG(1) << "child caught signal: " << WTERMSIG(status_code);
-    } else {
-      LOG(INFO) << "Raw status_code: " << status_code;
-    }
-    LOG(INFO) << "core dump? : " << WCOREDUMP(status_code);
+  // WNOWAIT leaves the child to be reaped by the caller, so it still gets
+  // the door's real exit status.
+  siginfo_t info{};
+  if (waitid(P_PID, static_cast<id_t>(h), &info, WEXITED | WNOHANG | WNOWAIT) == -1) {
+    // ECHILD: already reaped (or not our child), so it isn't running.
+    VLOG(2) << "waitid failed; errno: " << errno;
+    return errno == EINTR;
   }
-  return true;
+  if (info.si_pid == 0) {
+    return true;
+  }
+  VLOG(1) << "child exited; code: " << info.si_code << "; status: " << info.si_status;
+  return false;
 #endif
 }
 
+static bool wait_for_exit(EXEC_SOCKET_HANDLE h, SOCKET sock, std::string& to_door,
+                          std::chrono::milliseconds timeout);
+static bool would_block();
+static int send_some(SOCKET sock, const std::string& data);
+
+// So a send to a door that's gone returns an error instead of raising SIGPIPE.
+#ifdef MSG_NOSIGNAL
+static constexpr int send_flags = MSG_NOSIGNAL;
+#else
+static constexpr int send_flags = 0;
+#endif
+
+// Closes the door's side of the connection both ways, so the door sees the
+// caller go (DOSBox-X drops DCD; a native door reads EOF).
+static void shutdown_door_socket(SOCKET sock) {
+#ifdef _WIN32
+  shutdown(sock, SD_BOTH);
+#else
+  shutdown(sock, SHUT_RDWR);
+#endif
+}
+
+// Bytes moved per recv/read, reads per side per pass, and how long an idle
+// pass waits for the door before checking the caller again (#1736).
+static constexpr size_t pump_buffer_size = 16 * 1024;
+static constexpr int max_reads_per_pass = 16;
+static constexpr std::chrono::milliseconds idle_wait{10};
+static constexpr std::chrono::milliseconds process_check_interval{250};
+// How much caller input is queued for the door before we stop reading more.
+static constexpr size_t max_queued = 64 * 1024;
+
+// Waits up to timeout for sock to have something to read (or to close).
+static void wait_readable(SOCKET sock, std::chrono::milliseconds timeout) {
+#ifdef _WIN32
+  WSAPOLLFD p{};
+  p.fd = sock;
+  p.events = POLLRDNORM;
+  WSAPoll(&p, 1, static_cast<INT>(timeout.count()));
+#else
+  pollfd p{};
+  p.fd = sock;
+  p.events = POLLIN;
+  poll(&p, 1, static_cast<int>(timeout.count()));
+#endif
+}
+
+// How long, once the door's process has exited, we keep passing on what it
+// left in the socket. Normally the socket is empty or closed long before;
+// the cap is for a socket some other process still holds and writes to.
+static constexpr std::chrono::seconds drain_after_exit{5};
+
+// Reads what the door sent before it exited, until the socket is empty or
+// closed (or drain_after_exit passes), handing each read to on_data. A door
+// often sends its last bytes (a Zmodem sender's final frames) just before
+// exiting; returning without them would lose them.
+template <typename F> static void drain_door_output(SOCKET sock, char* buf, size_t len, F on_data) {
+  const auto deadline = std::chrono::steady_clock::now() + drain_after_exit;
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto n = recv(sock, buf, static_cast<int>(len), 0);
+    if (n <= 0) {
+      return;
+    }
+    on_data(buf, static_cast<size_t>(n));
+  }
+}
+
 pump_socket_result_t ExecSocket::pump_socket(EXEC_SOCKET_HANDLE hProcess, SOCKET sock, wwiv::common::RemoteIO& io) {
-  static constexpr int check_process_every = 10;
-  char buf[1024];
-  int count = 0;
+  if (wwivfoss_) {
+    return pump_socket_wwivfoss(hProcess, sock, io);
+  }
+  using clock = std::chrono::steady_clock;
+  char buf[pump_buffer_size];
+  // Caller input the door's socket hasn't taken yet.
+  std::string to_door;
+  auto last_process_check = clock::now();
+  // Gives the door its grace period to exit; it may still be saving its
+  // data. Keys the caller typed meanwhile are dropped, so they don't run as
+  // BBS commands once we're back.
+  auto wait_for_door = [&]() {
+    std::string nothing;
+    const auto exited = wait_for_exit(hProcess, sock, nothing, exit_grace_);
+    io.purgeIn();
+    return exited ? pump_socket_result_t::process_exit : pump_socket_result_t::socket_error;
+  };
   while (!stop_.load()) {
-    if (auto num_read = recv(sock, buf, sizeof(buf), 0); num_read > 0) {
-      io.write(buf, num_read);
-    } else if (num_read == 0) {
-      VLOG(1) << "Exiting pump_socket: recv.";
-      return pump_socket_result_t::socket_error;
+    bool busy = false;
+    // Drain what the door has sent, capped so a door that never stops
+    // writing can't starve the caller's side.
+    for (int i = 0; i < max_reads_per_pass; i++) {
+      const auto num_read = recv(sock, buf, sizeof(buf), 0);
+      if (num_read < 0 && would_block()) {
+        break;
+      }
+      if (num_read <= 0) {
+        // Closed, or failed (the door reset its connection): either way the
+        // door is on its way out.
+        VLOG(1) << "Exiting pump_socket: door closed its socket.";
+        return wait_for_door();
+      }
+      busy = true;
+      io.write(buf, static_cast<unsigned int>(num_read));
     }
 
     if (!io.connected()) {
-      VLOG(1) << "Exiting pump_socket: Caller Hung up.";
-      return pump_socket_result_t::socket_error;
+      VLOG(1) << "Exiting pump_socket: Caller Hung up; closing the door's socket.";
+      shutdown_door_socket(sock);
+      return wait_for_door();
     }
 
-    if (io.incoming()) {
-      if (auto num_read = io.read(buf, sizeof(buf)); num_read > 0) {
-        if (send(sock, buf, num_read, 0) == 0) {
-          // TODO(rushfan): handle nonblocking error?
-          VLOG(1) << "Exiting pump_socket; Write to socket failed";
-          return pump_socket_result_t::socket_error;
-        }
+    // Queue what the caller typed; stop reading once enough is queued, so a
+    // door that isn't reading just leaves it waiting in the caller's queue.
+    for (int i = 0; i < max_reads_per_pass && to_door.size() < max_queued && io.incoming();
+         i++) {
+      const auto num_read = io.read(buf, sizeof(buf));
+      if (num_read == 0) {
+        break;
+      }
+      busy = true;
+      to_door.append(buf, num_read);
+    }
+
+    if (!to_door.empty()) {
+      const auto n = send_some(sock, to_door);
+      if (n < 0) {
+        VLOG(1) << "Exiting pump_socket: write to the door's socket failed.";
+        return wait_for_door();
+      }
+      if (n > 0) {
+        to_door.erase(0, static_cast<size_t>(n));
+        busy = true;
       }
     }
 
-    if (++count >= check_process_every) {
-      count = 0;
+    if (clock::now() - last_process_check >= process_check_interval) {
+      last_process_check = clock::now();
       if (!process_still_active(hProcess)) {
+        drain_door_output(sock, buf, sizeof(buf), [&io](const char* data, size_t n) {
+          io.write(data, static_cast<unsigned int>(n));
+        });
         return pump_socket_result_t::process_exit;
       }
     }
-    wwiv::os::sleep_for(std::chrono::milliseconds(100));
+    if (!busy) {
+      // Wakes as soon as the door sends anything. The caller's input arrives
+      // through RemoteIO (a reader thread's queue, SSH, or a pipe), which has
+      // nothing to wait on, so the timeout bounds how long keys wait.
+      wait_readable(sock, idle_wait);
+    }
+  }
+  return pump_socket_result_t::process_exit;
+}
+
+void ExecSocket::enable_wwivfoss(const wwivfoss_options_t& options) { wwivfoss_ = options; }
+
+static bool would_block() {
+#ifdef _WIN32
+  return WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+  return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+}
+
+// One non-blocking send of as much of data as the socket will take. Returns
+// bytes sent (0 if the socket is full), or -1 on error.
+static int send_some(SOCKET sock, const std::string& data) {
+  const auto n = send(sock, data.data(), static_cast<int>(data.size()), send_flags);
+  if (n >= 0) {
+    return static_cast<int>(n);
+  }
+  return would_block() ? 0 : -1;
+}
+
+// Waits up to timeout for the process to exit. Meanwhile keeps sending
+// to_door and throws away whatever the door sends, so it can't get stuck
+// writing to us. The drain is capped per pass so a door that never stops
+// writing can't keep us from sending to_door or checking the deadline.
+static bool wait_for_exit(EXEC_SOCKET_HANDLE h, SOCKET sock, std::string& to_door,
+                          std::chrono::milliseconds timeout) {
+  static constexpr int max_reads = 16;
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  char buf[1024];
+  for (;;) {
+    if (!ExecSocket::process_still_active(h)) {
+      return true;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return false;
+    }
+    bool busy = false;
+    if (!to_door.empty()) {
+      if (const auto n = send_some(sock, to_door); n > 0) {
+        to_door.erase(0, static_cast<size_t>(n));
+        busy = true;
+      } else if (n < 0) {
+        to_door.clear();
+      }
+    }
+    for (int i = 0; i < max_reads && recv(sock, buf, sizeof(buf), 0) > 0; i++) {
+      busy = true;
+    }
+    if (!busy) {
+      wwiv::os::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+}
+
+pump_socket_result_t ExecSocket::pump_socket_wwivfoss(EXEC_SOCKET_HANDLE hProcess, SOCKET sock,
+                                                      wwiv::common::RemoteIO& io) {
+  using clock = std::chrono::steady_clock;
+  const auto& opts = wwivfoss_.value();
+
+  // Raise DTR first: after a hangup WWIVFOSS keeps the UART in loopback
+  // until DTR comes back up, and a resident copy can't otherwise tell a new
+  // connection has started.
+  auto to_door = wwivfoss_line_state(WWIVFOSS_LINE_UP);
+  auto last_sent = clock::now();
+  auto last_process_check = clock::now();
+
+  // Also decides, in stream order, when a DTR drop is a hangup.
+  WWIVFossDecoder decoder;
+  // Once the door has dropped DTR: when it's due to exit.
+  std::optional<clock::time_point> door_hangup_deadline;
+  char buf[pump_buffer_size];
+
+  auto door_gone = [&](const char* why) {
+    VLOG(1) << "Exiting pump_socket: door socket " << why;
+    return wait_for_exit(hProcess, sock, to_door, opts.socket_closed_grace)
+               ? pump_socket_result_t::process_exit
+               : pump_socket_result_t::socket_error;
+  };
+
+  while (!stop_.load()) {
+    bool busy = false;
+
+    for (int i = 0; i < max_reads_per_pass; i++) {
+      const auto num_read = recv(sock, buf, sizeof(buf), 0);
+      if (num_read < 0 && would_block()) {
+        break;
+      }
+      if (num_read <= 0) {
+        return door_gone(num_read == 0 ? "closed." : "failed.");
+      }
+      busy = true;
+      if (const auto data = decoder.decode(buf, static_cast<size_t>(num_read)); !data.empty()) {
+        io.write(data.data(), static_cast<unsigned int>(data.size()));
+      }
+      if (decoder.hung_up() && !door_hangup_deadline) {
+        VLOG(1) << "Door lowered DTR; returning caller to the BBS.";
+        door_hangup_deadline = clock::now() + opts.door_hangup_grace;
+      }
+    }
+
+    if (!io.connected()) {
+      VLOG(1) << "Exiting pump_socket: Caller Hung up; lowering DTR to the door.";
+      to_door += wwivfoss_line_state(WWIVFOSS_LINE_RTS);
+      return wait_for_exit(hProcess, sock, to_door, opts.caller_hangup_grace)
+                 ? pump_socket_result_t::process_exit
+                 : pump_socket_result_t::socket_error;
+    }
+
+    // Once the door has hung up nothing more is queued, so keep draining.
+    for (int i = 0; i < max_reads_per_pass &&
+                    (door_hangup_deadline || to_door.size() < max_queued) && io.incoming();
+         i++) {
+      const auto num_read = io.read(buf, sizeof(buf));
+      if (num_read == 0) {
+        break;
+      }
+      busy = true;
+      // Keys typed while the door has DTR low are dropped so they don't run
+      // as BBS commands once the caller is back.
+      if (!door_hangup_deadline) {
+        to_door += wwivfoss_escape(buf, num_read);
+      }
+    }
+
+    // Any bytes reset WWIVFOSS's -H timer, so only send FF 03 when idle.
+    // Not after the door has hung up: FF 03 would tell it a caller is back.
+    if (opts.heartbeat.count() > 0 && !door_hangup_deadline && to_door.empty() &&
+        clock::now() - last_sent >= opts.heartbeat) {
+      to_door = wwivfoss_line_state(WWIVFOSS_LINE_UP);
+    }
+
+    if (!to_door.empty()) {
+      const auto n = send_some(sock, to_door);
+      if (n < 0) {
+        return door_gone("write failed.");
+      }
+      if (n > 0) {
+        to_door.erase(0, static_cast<size_t>(n));
+        last_sent = clock::now();
+        busy = true;
+      }
+    }
+
+    if (door_hangup_deadline || clock::now() - last_process_check >= std::chrono::seconds(1)) {
+      last_process_check = clock::now();
+      if (!process_still_active(hProcess)) {
+        drain_door_output(sock, buf, sizeof(buf), [&](const char* data, size_t n) {
+          if (const auto out = decoder.decode(data, n); !out.empty()) {
+            io.write(out.data(), static_cast<unsigned int>(out.size()));
+          }
+        });
+        return pump_socket_result_t::process_exit;
+      }
+    }
+    if (door_hangup_deadline && clock::now() >= door_hangup_deadline.value()) {
+      LOG(INFO) << "Door lowered DTR but did not exit; terminating it.";
+      return pump_socket_result_t::socket_error;
+    }
+    if (!busy) {
+      // With nothing queued, wake as soon as the door sends anything;
+      // otherwise retry the send shortly. Either way the caller's keys wait
+      // at most idle_wait (#1736).
+      if (to_door.empty()) {
+        wait_readable(sock, idle_wait);
+      } else {
+        wwiv::os::sleep_for(idle_wait);
+      }
+    }
   }
   return pump_socket_result_t::process_exit;
 }

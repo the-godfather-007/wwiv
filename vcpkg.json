@@ -1,11 +1,26 @@
 {
-    "name": "wwiv",
-    "version-string": "5.8.0",
+  "name": "wwiv",
+  "version-string": "5.10.0",
+  "builtin-baseline": "93ad765c7b66ab9ce97469ec23a90b15c3a14ee5",
   "dependencies": [
     "cereal",
     "fmt",
     "cpp-httplib",
     "nlohmann-json",
     "gtest"
-  ]
+  ],
+  "features": {
+    "wwivbasic": {
+      "description": "ANTLR runtime for wwivbasic, the WWIVbasic interpreter (WWIV_WWIVBASIC).",
+      "dependencies": [
+        "antlr4"
+      ]
+    },
+    "spellcheck": {
+      "description": "Hunspell for FSED spell check (WWIV_HUNSPELL). Turned on automatically for Windows builds, see WWIV_HUNSPELL_VCPKG in CMakeLists.txt.",
+      "dependencies": [
+        "hunspell"
+      ]
+    }
   }
+}

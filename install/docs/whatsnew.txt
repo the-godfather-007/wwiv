@@ -1,6 +1,6 @@
 ==============================================================================
                            WWIV BBS What's New List
-                 Copyright 1999-2023, WWIV Software Services
+                 Copyright 1999-2026, WWIV Software Services
 ==============================================================================
 Legend (starting with 5.3)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -15,9 +15,274 @@ Legend (starting with 5.3)
     so that you don't overwrite any files (or use winmerge or meld
     to compare new changes)
 
-What's New in WWIV 5.9.0 (2023)
+What's New in WWIV 5.10.0 (2026)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++ Windows: install.ps1 now creates a "WWIV Command Prompt" shortcut
+  on the current user's desktop, opening a command prompt in the
+  WWIV directory so you can run wwivconfig, wwivd, and bbs. Running
+  the script again on an existing install (config.json or config.dat)
+  updates the shortcut. The script now tells you to run wwivconfig to
+  finish the install, instead of printing unzip and wwivconfig
+  commands that it never ran.
++ Windows: new install.cmd runs install.ps1 with PowerShell's
+  execution policy bypassed for that one run, so double-clicking it
+  works on a default Windows 10 or 11 system, where running
+  install.ps1 directly fails with "running scripts is disabled on
+  this system". The WWIV Command Prompt shortcut now uses the new
+  wwiv.ico, which is installed in the WWIV directory. If wwiv.ico is
+  missing, the shortcut uses the command prompt's icon.
+* Logon resets any of a user's color or b&w color slots that are zero
+  (black on black) to the new-user defaults, leaving the other slots
+  as they are. This can happen in a converted or hand-edited user file.
++ Users can now view and change their real name, address, phone numbers and
+  callsign from Defaults with the new O) Personal info item. It shows only
+  the items that aren't Unused in wwivconfig's New User Registration
+  settings, and doesn't let a user blank an item that is Required. The
+  built-in Defaults screen has it already. If your Defaults is the menu
+  (menus/<menuset>/defaults.mnu.json), add an item with key O and action
+  user:personal_info (or copy the new defaults.mnu.json and defaults.msg).
++ wwivd: the fake mailer prompt can show your own screens (#1656). Set
+  them up in wwivconfig under wwivd, "Mailer Settings":
+  - "Check for ANSI?" (on by default) detects ANSI first, without
+    printing anything. A caller without ANSI waits up to 3 seconds more
+    for the prompt.
+  - gfiles/wwivd_mailer.ans is shown to ANSI callers in place of the
+    built-in prompt (wwivd_mailer.msg to others, or if there's no .ans).
+  - The countdown is dots (as before) or the seconds left, drawn at a
+    column and row you choose, with the cursor hidden.
+  - wwivd_mailer<N>.ans, if present, is shown with N seconds left in
+    place of the countdown, so you can animate it.
+  - wwivd_mailer_expired.ans/.msg is shown when time runs out.
+  - The time to press ESC twice can be 1 to 60 seconds (10 as before).
+  The screens are sent as they are: ANSI codes work, pipe/MCI codes don't.
+  New installs get sample screens in the classic style, with a colored dot
+  per second. To add them to an existing BBS, unzip gfiles.zip with -n
+  (or copy the wwivd_mailer* files into gfiles).
+* wwivd (Linux): when wwivd is killed (or crashes) while callers are on,
+  it no longer gives their nodes to new callers when it's restarted
+  (#1640). Each nodeinuse.N file now records the node's process, and a
+  node is left alone until that process (and anything it started) exits.
+  Elsewhere a restarted wwivd still frees every node, as before.
+* wwivd: polling the /instances HTTP endpoint could free a node that was
+  in use, so the next caller was put on it and waited a minute to fail.
++ wwivd (Windows, pipe mode): a node still running 60 seconds after its
+  caller hung up is ended.
+* wwivd: "Matrix Filename" in wwivconfig works now. It wasn't saved, and
+  wwivd never showed it. gfiles/NAME.ans (to ANSI callers) or NAME.msg is
+  shown before the matrix logon menu, which appears when more than one
+  BBS is set up. wwivd sends a .msg (for this and the fake mailer) as
+  plain text, without its heart or pipe color codes; put color in the .ans.
+* wwivd: the ANSI check before the matrix logon menu no longer always
+  waits 3 seconds, and isn't fooled by a telnet client's own bytes.
+! wwivd now hangs up every caller when it stops (SIGTERM, Ctrl-C, or
+  systemctl stop) and waits up to 10 seconds for each node to log its
+  caller off, then kills any node still running. On Linux the BBS treats
+  SIGHUP and SIGTERM as the caller hanging up, so the logoff is the normal
+  one. If you installed the systemd unit before this release, add
+  "KillMode=mixed" to the [Service] section of
+  /etc/systemd/system/wwivd.service (or merge in wwivd.service.new) and
+  run "systemctl daemon-reload". Without it systemd signals every node
+  itself, which still logs callers off but doesn't wait for wwivd.
+! Linux: when started as root, wwivd now exits if it can't switch to the
+  user named by --wwiv_user (or WWIV_USER, default "wwiv"), instead of
+  logging an error and running as root. It also takes on that user's
+  groups. If you run wwivd as root, make sure that user exists.
+* wwivd: the auto-blocker now counts every connection, even several in
+  the same second (a burst used to count as one and was never blocked).
+  An address that has moved to badip.txt no longer starts a new auto-block,
+  and a single connection after a quiet spell is no longer blocked when
+  "# connects needed to block" is 1 (it now acts as 2, and wwivconfig
+  won't set it below 2). With badip.txt
+  turned off, an address that uses up every block step stays auto-blocked
+  for good instead of being let back in; remove it from
+  wwivd.autoblock.json to unblock it.
+* wwivd: @T in the network callout command is now the network's real
+  number. It was wrong when an internet or news network came earlier in
+  the network list.
+* wwivd: on the matrix logon menu, callers without ANSI can no longer pick
+  a BBS that requires ANSI by typing its (hidden) key.
+* wwivd: "last_user" in the /sysop HTTP endpoint is now the last caller
+  from laston.txt, instead of the highest user number on any node.
+* wwivd: SIGHUP reloads only the network callout and beginday settings.
+  Restart wwivd for any other change in wwivd.json.
+* cryptlib (used for SSH) updated from 3.4.5 to 3.4.9.6. It's now a git
+  submodule (deps/cryptlib) of https://github.com/wwivbbs/cryptlib.
+! Linux: the SSH server now offers aes128-ctr/aes256-ctr, so current
+  OpenSSH clients connect without enabling legacy CBC ciphers (-c aes128-cbc).
+  Windows still uses cryptlib's prebuilt DLL, which only offers CBC.
+! Windows: NetFoss is no longer included with WWIV, since antivirus
+  programs often flag it as malware (a false positive). If you use
+  NetFoss doors, download NETF125.ZIP from the WWIV source tree (its
+  home, pcmicro.com, is offline):
+  https://github.com/wwivbbs/wwiv/raw/main/doors/netfoss/NETF125.ZIP
+  and unzip it into NETFOSS_DIR (default: netfoss in your BBS directory).
+  Existing installs keep their netfoss directory. The installer, the
+  chain editor and the sysop log say where to get it when it's missing.
+  See https://docs.wwivbbs.org/en/latest/chains/nf/ (#1664)
++ New chain exec mode "WWIVFOSS (Socket Port)" for DOS doors run under
+  WWIVFOSS -E (https://github.com/wwivbbs/wwivfoss), e.g. in QEMU. Like
+  "Listen Socket Port" (%Z is the port), but carrier and DTR travel in-band,
+  so the door sees the caller hang up, and a door that lowers DTR returns
+  the caller to the BBS. WWIV also sends heartbeats every
+  WWIVFOSS_HEARTBEAT seconds (wwiv.ini, default 10); run the door with
+  WWIVFOSS -E -H10 (the -H value must be at least WWIVFOSS_HEARTBEAT).
+! Socket doors (Listen Socket Port, Unix socket, WWIVFOSS) are no longer
+  killed the moment the caller hangs up. WWIV closes the door's socket (or,
+  for WWIVFOSS, lowers DTR) and gives the door DOOR_EXIT_GRACE seconds
+  (wwiv.ini, default 10) to save and exit, and also when the door closes
+  its socket. On Linux a door that's still running then gets SIGTERM,
+  sent to its whole process group so an emulator started by a launcher
+  script is stopped too, and SIGKILL if it hasn't exited 3 seconds later.
+  On Windows the door runs in a job object, so stopping it also stops an
+  emulator its launcher started (e.g. DOSBox-X from WWIVFOSS's dosdoor.cmd).
+  When a socket door returns to the BBS, even after a normal exit, any
+  processes it left running are ended too. A door that needs a helper to
+  outlive it must start the helper with CREATE_BREAKAWAY_FROM_JOB.
+
+What's New in WWIV 5.9.0 (2026)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-* 
+Full Screen Editor (FSED)
++ Spell check, using Hunspell. Use ESC+C in the editor to check the
+  message, and it also runs when saving (ESC there goes back to the
+  editor). Each misspelled word offers numbered suggestions, R)eplace,
+  I)gnore once, G) ignore all, A)dd to your dictionary, or Q)uit.
++ Sysops configure spell check in wwivconfig under System Info, Spell
+  Check: on/off, check on save, the default dictionary (en_US), and an
+  optional dictionary directory. Menusets can set their own dictionary,
+  and users can turn it off or pick another dictionary in Defaults (P).
+! Spell check needs Hunspell dictionaries (.aff and .dic files) in
+  BBSDIR/dict or the system hunspell directory, e.g.
+  "apt install hunspell-en-us" on Debian/Ubuntu.
++ Delete key, Ctrl-Left/Right word movement, Ctrl-Home/End, and WordStar
+  key substitutes. (#1704)
++ FSED can now be used when sending multi-email. (#1650)
+* FSED TopBar and BottomBar colors now match. (#1622)
+* Status bar stays visible after quoting and scrolling. (#1705)
+* Fixed newline handling in FSED. (#1703)
+* FSED now wraps at the screen width minus one (79 columns on an 80
+  column screen), so existing full-width lines reflow when edited, and
+  pasted text no longer corrupts or scrolls the screen. (#1729)
+* FSED screen length: a user setting of 24 lines now uses all 24 rows
+  (25 or more still subtracts one, as before). (#1729)
+* FSED: a bare LF (Ctrl-J or a Unix-style paste) now starts a new line,
+  and CRLF pastes no longer insert blank lines. (#1729)
+* FSED clears the screen when you leave the editor. (#1729)
+* FSED never lets a message grow past the sysop's line limit; text
+  typed or pasted past the limit is not added. (#1729)
+
+Files and ListPlus
++ ListPlus is now switchable, including from find description. (#1673)
+* Fixed ListPlus file-number placement and related display bugs. (#1693)
+* Fixed uploads. (#1669)
+* Fixed //READIDZ using a stale lower case file_id.diz, and DizParser
+  reading past the end of the file. (#1707)
+* Fixed HopDir to use a relative index into udir. (#1694)
+* Archiver filenames are quoted when run through bash -c. (#1613)
+* Fixed ZModem remote download path. (#1689)
+
+Subs, Dirs and Conferences
++ subedit/diredit: new S) Conferences to edit an area's conferences in
+  place. (#1697)
+* Sub descriptions edited with O) are saved to subs.json and survive a
+  reload. (#1686, #1710)
+* Menus rebuild area lists when user:conference toggles conferencing. (#1695)
+
+Users, Menus and Display
++ New user config option to require the user to enter a full real name.
+* Fixed //COLORS menu command. (#1630)
+* Fixed off-by-one in printfile_random. (#1637)
+* Added / help message to the file viewer. (#1658)
+* Chains display now updates properly after ChainEdit. (#1526, #1600)
+* Fixed -1 Chatroom and being unable to exit when CH_PROMPT=1. (#1605)
+* Regions files are found regardless of case on Linux (Loc was blank). (#1709)
+* Fixed adding/deleting/listing users for multi-email. (#1636)
+* Fixed crash reading mail when past the number of networks. (#1634)
+* Input fields keep their colors in xterm-style terminals (the current
+  color is resent after ESC[u).
+
+WWIVD
++ WWIVD now uses cpp-httplib for its HTTP server.
++ New /status API, plus /instances, /blocking, /sysop and /laston
+  endpoints, and node manager enhancements. (#1682)
+* Fixed RFC1918 private address detection (172.16.0.0/12), which kept
+  autoblocking from working for some public IPs. (#1681)
+* Fixed remote peer discovery.
+* Improved .bsy file handling. (#1601)
+
+Networking / FTN
+* Adding a new FTN network now creates the outbound directory. (#1662)
+* net_number is now stored in type-2 messages. (#1573)
+* Fixed "Too old FTN message" when maxage was 0. (#1602)
+* Dupe database entries are added after the age check. (#1603)
+* Fixed crash with the nodelist on Linux Mint 22.
+* Fixed posting on a sub carried on more than one network: the BBS
+  crashed (or, in release builds, threw an error) after sending the post
+  to the first network, so the others never got it. Gated posts are now
+  written to the network's directory, and keep the line break after a
+  local poster's name.
+* Fixed SSMs to users on other systems, which weren't written to the
+  network, and creating the subscriber list when you start hosting a sub.
+* Fixed a couple of other FTN issues.
+
+WWIVbasic
+! Scripts now run on wwivbasic, WWIV's new BASIC interpreter, which
+  replaces my_basic. Most scripts run unchanged; wwivbasic/PORTING.md in
+  the source lists the differences, such as PRINT putting "a", b on one
+  line. Data saved with wwiv.data is kept. OS/2 builds can't run scripts
+  for now (there's no ANTLR runtime there).
+- The "Use New Engine" scripting setting is gone, and bbs ignores
+  --basic_engine.
++ The script debugger (bbs -d, with wwivdbg) works with wwivbasic: line
+  breakpoints, step in, step over, and the call stack and variables of
+  each frame.
+! The script debugger listens on 127.0.0.1 only (it used to listen on
+  every interface), since anyone who can reach it can read a script's
+  variables and stop it. To run wwivdbg on another machine, forward the
+  port: ssh -L 9948:localhost:9948 bbs-host.
+* Errors are logged to the log file and shown to the caller.
+* Fixed typo that broke the oneliners.bas script.
++ New sample script msgview.bas, a message viewer written with the new
+  BASIC engine's wwiv.msg module (message areas: read-only for now,
+  with posting planned). With ANSI it's full-screen, with lightbar lists
+  and a scrolling reader.
++ The new BASIC engine has the QBasic/VB string functions (UCASE, LCASE,
+  SPACE, STRING, TRIM, LTRIM, RTRIM, INSTR) and wwiv.io functions for
+  full-screen UIs (OKANSI, GOTOXY, CLREOL, ANSIC, PRT, PLA, ONEK, READKEY,
+  SCREEN_COLUMNS, SCREEN_ROWS, PAUSING, NSL and the color helpers).
++ New wwiv.user module for the new BASIC engine: the caller's name, SL,
+  ARs and stats, and looking up other users by name or number.
++ The new BASIC engine's wwiv.msg can post and delete posts, with the
+  caller's own rights, once the sysop turns on "Enable MSG Writing" in
+  wwivconfig's scripting settings (off by default). Scripts can also let
+  the caller write a post or reply in their own message editor, and
+  msgview.bas uses that to post and reply. In a networked area, a post
+  longer than the network allows (32755 bytes, which the BBS would cut
+  short) is an error.
++ New wwiv.screen module for the new BASIC engine: full-screen layouts
+  like the message reader's (FULLSCREEN), and lightbar lists (LIGHTBAR)
+  that can call a script function for each key.
+
+Build and Platform
++ Release builds now come from GitHub Actions (Windows, Ubuntu,
+  Debian 11 and 12).
++ Working CMake presets for Windows and Linux; README build section
+  rewritten. (#1714)
+! GCC 10 is now the minimum supported compiler. (#1714)
+* Builds with fmtlib v10, GCC 12 and GCC 15. (#1696)
+* exec: STDIO pty output is drained after the child exits. (#1699)
+* arm64/aarch64 support in cmake-config.sh. (#1609)
++ builds/win/check-prereqs.ps1 checks for Visual Studio, CMake, Ninja,
+  Git and the git submodules before you build on Windows. (#1719)
+* Packaging is off by default for developer builds. The release presets
+  and CI scripts turn on WWIV_INSTALL and WWIV_ZIP_INSTALL_FILES; pass
+  both to cmake to make the zip files or run cpack. (#1722)
+* Windows: cl32.dll is copied next to the binaries when building, and the
+  stale cryptlib 3.4.2 cl32.dll was removed from the win32 platform files
+  (3.4.5 from deps/cl345 is installed). -DWWIV_SSH_CRYPTLIB=OFF works on
+  Windows again. (#1723)
+- Removed the unused deps/infozip source. my_basic now builds as its own
+  library. (#1721)
+* cryptlib links now point at https://github.com/cryptlib/cryptlib.
 
 
 What's New in WWIV 5.8.0 (2023)

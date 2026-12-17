@@ -136,3 +136,146 @@ TEST(UserAsvTest, Restrict_Lower) {
   ASSERT_TRUE(u.asv(v));
   EXPECT_EQ(4, u.restriction());
 }
+
+namespace {
+const std::vector<uint8_t> kNewuserColors{7, 11, 14, 13, 31, 10, 12, 9, 5, 3};
+const std::vector<uint8_t> kNewuserBwColors{7, 15, 15, 15, 112, 15, 15, 7, 7, 7};
+} // namespace
+
+TEST(UserTest, FixZeroedColors_AllZero) {
+  User u;
+  ASSERT_TRUE(u.fix_zeroed_colors(kNewuserColors, kNewuserBwColors));
+  for (int i = 0; i <= 9; i++) {
+    EXPECT_EQ(kNewuserColors[i], u.raw_color(i));
+    EXPECT_EQ(kNewuserBwColors[i], u.bwcolor(i));
+  }
+}
+
+TEST(UserTest, FixZeroedColors_Colors8And9Zero) {
+  User u;
+  for (int i = 0; i <= 7; i++) {
+    u.color(i, kNewuserColors[i]);
+    u.bwcolor(i, kNewuserBwColors[i]);
+  }
+  ASSERT_TRUE(u.fix_zeroed_colors(kNewuserColors, kNewuserBwColors));
+  for (int i = 0; i <= 9; i++) {
+    EXPECT_EQ(kNewuserColors[i], u.raw_color(i));
+    EXPECT_EQ(kNewuserBwColors[i], u.bwcolor(i));
+  }
+}
+
+TEST(UserTest, FixZeroedColors_UnchangedWhenSet) {
+  User u;
+  for (int i = 0; i <= 9; i++) {
+    u.color(i, kNewuserColors[i]);
+    u.bwcolor(i, kNewuserBwColors[i]);
+  }
+  EXPECT_FALSE(u.fix_zeroed_colors(kNewuserColors, kNewuserBwColors));
+  for (int i = 0; i <= 9; i++) {
+    EXPECT_EQ(kNewuserColors[i], u.raw_color(i));
+    EXPECT_EQ(kNewuserBwColors[i], u.bwcolor(i));
+  }
+}
+
+TEST(UserTest, FixZeroedColors_IndependentColorAndBw) {
+  User u;
+  for (int i = 0; i <= 9; i++) {
+    u.bwcolor(i, kNewuserBwColors[i]);
+  }
+  ASSERT_TRUE(u.fix_zeroed_colors(kNewuserColors, kNewuserBwColors));
+  for (int i = 0; i <= 9; i++) {
+    EXPECT_EQ(kNewuserColors[i], u.raw_color(i));
+    EXPECT_EQ(kNewuserBwColors[i], u.bwcolor(i));
+  }
+}
+
+TEST(UserTest, FixZeroedColors_OneSlotSetLeavesOthers) {
+  User u;
+  u.color(3, 13);
+  ASSERT_TRUE(u.fix_zeroed_colors(kNewuserColors, kNewuserBwColors));
+  EXPECT_EQ(13, u.raw_color(3));
+  for (int i = 0; i <= 9; i++) {
+    if (i != 3) {
+      EXPECT_EQ(kNewuserColors[i], u.raw_color(i));
+    }
+    EXPECT_EQ(kNewuserBwColors[i], u.bwcolor(i));
+  }
+}
+
+TEST(UserTest, FixZeroedColors_SingleZeroSlot) {
+  User u;
+  for (int i = 0; i <= 9; i++) {
+    u.color(i, kNewuserColors[i]);
+    u.bwcolor(i, kNewuserBwColors[i]);
+  }
+  u.color(2, 0);
+  ASSERT_TRUE(u.fix_zeroed_colors(kNewuserColors, kNewuserBwColors));
+  for (int i = 0; i <= 9; i++) {
+    EXPECT_EQ(kNewuserColors[i], u.raw_color(i));
+    EXPECT_EQ(kNewuserBwColors[i], u.bwcolor(i));
+  }
+}
+
+TEST(UserTest, FixZeroedColors_Color0Zero) {
+  User u;
+  for (int i = 0; i <= 9; i++) {
+    u.color(i, kNewuserColors[i]);
+    u.bwcolor(i, kNewuserBwColors[i]);
+  }
+  u.color(0, 0);
+  ASSERT_TRUE(u.fix_zeroed_colors(kNewuserColors, kNewuserBwColors));
+  EXPECT_EQ(kNewuserColors[0], u.raw_color(0));
+  for (int i = 1; i <= 9; i++) {
+    EXPECT_EQ(kNewuserColors[i], u.raw_color(i));
+  }
+}
+
+TEST(UserTest, CopySysopEditableFieldsFrom) {
+  User session{};
+  session.sl(10);
+  session.dsl(10);
+  session.set_name("OLDHANDLE");
+  session.password("OLDPASS");
+  session.logons(5);
+  session.messages_posted(7);
+  session.increment_uploaded();
+
+  User disk{};
+  disk.sl(50);
+  disk.dsl(40);
+  disk.ar_int(0x0003);
+  disk.dar_int(0x0005);
+  disk.restriction(0x0009);
+  disk.exempt(0x0001);
+  disk.set_inact(User::userInactive);
+  disk.set_name("NEWHANDLE");
+  disk.password("NEWPASS");
+  disk.real_name("New Real Name");
+  disk.city("Springfield");
+  disk.note("Sysop note");
+  disk.email_address("new@example.com");
+  disk.logons(1);
+  disk.messages_posted(1);
+
+  session.copy_sysop_editable_fields_from(disk);
+
+  // Sysop-editable fields come from disk.
+  EXPECT_EQ(50, session.sl());
+  EXPECT_EQ(40, session.dsl());
+  EXPECT_EQ(0x0003, session.ar_int());
+  EXPECT_EQ(0x0005, session.dar_int());
+  EXPECT_EQ(0x0009, session.restriction());
+  EXPECT_EQ(0x0001, session.exempt());
+  EXPECT_TRUE(session.inactive());
+  EXPECT_EQ("NEWHANDLE", session.name());
+  EXPECT_EQ("NEWPASS", session.password());
+  EXPECT_EQ("New Real Name", session.real_name_or_empty());
+  EXPECT_EQ("Springfield", session.city());
+  EXPECT_EQ("Sysop note", session.note());
+  EXPECT_EQ("new@example.com", session.email_address());
+
+  // Session-owned counters stay as they were in memory.
+  EXPECT_EQ(5, session.logons());
+  EXPECT_EQ(7, session.messages_posted());
+  EXPECT_EQ(1, session.uploaded());
+}

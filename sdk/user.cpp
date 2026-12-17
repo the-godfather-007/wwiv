@@ -100,6 +100,22 @@ void User::FixUp() {
 
 void User::ZeroUserData() { memset(&data, 0, sizeof(userrec)); }
 
+bool User::fix_zeroed_colors(const std::vector<uint8_t>& newuser_colors,
+                             const std::vector<uint8_t>& newuser_bwcolors) {
+  auto changed = false;
+  for (int i = 0; i <= 9; i++) {
+    if (raw_color(i) == 0 && newuser_colors[i] != 0) {
+      color(i, newuser_colors[i]);
+      changed = true;
+    }
+    if (bwcolor(i) == 0 && newuser_bwcolors[i] != 0) {
+      bwcolor(i, newuser_bwcolors[i]);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 bool User::guest_user() const {
   return iequals(name(), "GUEST");
 }
@@ -311,6 +327,41 @@ void User::birthday_mdy(int m, int d, int y) {
 int years_old(const User* u, Clock& clock) {
   return core::years_old(u->birthday_month(), u->birthday_mday(), 
                          u->birthday_year(), clock);
+}
+
+void User::copy_sysop_editable_fields_from(const User& source) {
+  // Access and restrictions.
+  sl(source.sl());
+  dsl(source.dsl());
+  ar_int(source.ar_int());
+  dar_int(source.dar_int());
+  restriction(source.restriction());
+  exempt(source.exempt());
+  data.inact = source.data.inact;
+
+  // Name and password (see the rule in user.h).
+  set_name(source.name());
+  password(source.password());
+
+  // Contact and personal information.
+  real_name(source.real_name_or_empty());
+  street(source.street());
+  city(source.city());
+  state(source.state());
+  zip_code(source.zip_code());
+  country(source.country());
+  data.month = source.data.month;
+  data.day = source.data.day;
+  data.year = source.data.year;
+  voice_phone(source.voice_phone());
+  data_phone(source.data_phone());
+  computer_type(source.computer_type());
+  data.sex = source.data.sex;
+  wwiv_regnum(source.wwiv_regnum());
+  email_address(source.email_address());
+
+  // Sysop note.
+  note(source.note());
 }
 
 float User::ratio() const {

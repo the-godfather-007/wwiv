@@ -172,7 +172,11 @@ bool Nodelist::AddEntry(uint16_t zone, uint16_t net, NodelistEntry& e) {
   FidoAddress address(zone, net, e.number(), 0, domain_);
   e.address(address);
   entries_.emplace(address, e);
+<<<<<<< HEAD
  return true; // doug added
+=======
+  return true;
+>>>>>>> refs/remotes/origin/main
 }
 
 bool Nodelist::HandleLine(const std::string& line, uint16_t& zone, uint16_t& region, uint16_t& net, uint16_t& hub) {

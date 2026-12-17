@@ -83,7 +83,7 @@ int MessageHeader::net_number() const {
 }
 
 void MessageHeader::set_net_number(int nn) {
-  header_.network.network_msg.net_number = nn;
+  header_.network.network_msg.net_number = static_cast<decltype(header_.network.network_msg.net_number)>(nn);
 }
 
 bool MessageHeader::pending_network() const {
@@ -100,6 +100,10 @@ bool MessageHeader::source_verified() const {
 
 bool MessageHeader::net_network_post() const {
   return (header_.status & status_post_new_net) != 0;
+}
+
+void MessageHeader::set_net_network_post(bool b) {
+  ToggleBit(header_.status, status_post_new_net, b);
 }
 
 uint32_t MessageHeader::last_read() const { return header_.qscan; }

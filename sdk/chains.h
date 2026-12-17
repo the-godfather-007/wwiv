@@ -29,8 +29,29 @@
 
 namespace wwiv::sdk {
 
-enum class chain_exec_mode_t : uint8_t { none = 0, dos, fossil, stdio, netfoss, sock_port, sock_unix };
+// Saved by name in chains.json; keep the lists in chains_cereal.h in sync.
+// The legacy chains.dat has no bits for the socket modes.
+enum class chain_exec_mode_t : uint8_t {
+  none = 0,
+  dos,
+  fossil,
+  stdio,
+  netfoss,
+  sock_port,
+  sock_unix,
+  // Listening TCP socket (like sock_port) speaking WWIVFOSS's in-band line
+  // control framing (WWIVFOSS -E) with heartbeats (WWIVFOSS -H<n>).
+  sock_wwivfoss
+};
 enum class chain_exec_dir_t : uint8_t { bbs = 0, temp };
+
+// NetFoss isn't bundled with WWIV (antivirus programs flag it, #1664), and
+// pcmicro.com, its home, is offline. kNetFossZipUrl is the copy of
+// NETF125.ZIP kept in the WWIV source tree (doors/netfoss, which isn't
+// packaged). kNetFossDocsUrl says how to install it.
+inline constexpr char kNetFossZipUrl[] =
+    "https://github.com/wwivbbs/wwiv/raw/main/doors/netfoss/NETF125.ZIP";
+inline constexpr char kNetFossDocsUrl[] = "https://docs.wwivbbs.org/en/latest/chains/nf/";
 
 chain_exec_mode_t& operator++(chain_exec_mode_t&);
 chain_exec_mode_t operator++(chain_exec_mode_t&, int);
@@ -99,8 +120,8 @@ public:
 
   [[nodiscard]] bool IsInitialized() const { return initialized_; }
   [[nodiscard]] const std::vector<chain_t>& chains() const { return chains_; }
-  [[nodiscard]] const chain_t& at(size_type num) const { return wwiv::stl::at(chains_, num); }
-  [[nodiscard]] chain_t& at(size_type num) { return wwiv::stl::at(chains_, num); }
+  [[nodiscard]] const chain_t& at(size_type num) const { return wwiv::stl::at(chains_, static_cast<std::size_t>(num)); }
+  [[nodiscard]] chain_t& at(size_type num) { return wwiv::stl::at(chains_, static_cast<std::size_t>(num)); }
   [[nodiscard]] size_type size() const { return stl::size_int(chains_); }
 
   bool insert(size_type n, chain_t r);

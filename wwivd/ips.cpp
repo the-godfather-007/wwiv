@@ -84,13 +84,13 @@ BadIp::BadIp(const std::filesystem::path& fn, Clock& clock) : fn_(fn), clock_(cl
   }
 }
 
-bool BadIp::IsBlocked(const std::string& ip) {
-  if (ips_.empty()) {
-    return false;
-  }
-  return ips_.find(ip) != ips_.end();
+bool BadIp::IsBlocked(const std::string& ip) const {
+  std::shared_lock lock(mu_);
+  return ips_.contains(ip);
 }
+
 bool BadIp::Block(const std::string& ip) {
+  std::unique_lock lock(mu_);
   ips_.emplace(ip);
   TextFile appender(fn_, "at");
   const auto now = clock_.Now();
@@ -118,7 +118,7 @@ AutoBlocker::AutoBlocker(std::shared_ptr<BadIp> bip, wwivd_blocking_t b, std::fi
   // Cleanup the autoblock list.
   const auto now = clock_.Now().to_time_t();
   for (auto iter = std::begin(auto_blocked_); iter != std::end(auto_blocked_); ) {
-    if (iter->second.expiration < now) {
+    if (iter->second.expiration != 0 && iter->second.expiration < now) {
       LOG(INFO) << "Removing Entry from autoblock list: " << iter->first;
       iter = auto_blocked_.erase(iter);
       modified = true;
@@ -127,7 +127,7 @@ AutoBlocker::AutoBlocker(std::shared_ptr<BadIp> bip, wwivd_blocking_t b, std::fi
     }
   }
   if (modified) {
-    Save();
+    save_locked();
   }
 }
 
@@ -135,10 +135,18 @@ AutoBlocker::~AutoBlocker() = default;
 
 
 void AutoBlocker::escalate_block(const std::string& ip) {
+  std::lock_guard lock(mu_);
+  escalate_block_locked(ip);
+}
+
+void AutoBlocker::escalate_block_locked(const std::string& ip) {
   LOG(INFO) << "escalate_block: " << ip;
   auto& item = auto_blocked_[ip];
   const auto now = clock_.Now();
   ++item.count;
+  // Start counting afresh, so the connections that led to this block don't
+  // count again once it ends (auto_bl_seconds can be longer than a block).
+  sessions_.erase(ip);
   if (item.count <= size_int(b_.block_duration)) {
     const auto bt = parse_time_span(at(b_.block_duration, item.count - 1)).value_or(std::chrono::minutes(10));
     LOG(INFO) << "escalate_block: count: " << item.count << "; new blocked time: " << wwiv::core::to_string(bt);
@@ -146,11 +154,18 @@ void AutoBlocker::escalate_block(const std::string& ip) {
     item.expiration = exp.to_time_t();
   } else {
     LOG(INFO) << "escalate_block: permanent block; count: " << item.count;
-    // We've run out of auto-blocks.  Replace this with the permanent one.
-    auto_blocked_.erase(ip);
+    // We've run out of auto-blocks. Make it permanent in badip.txt, which
+    // the sysop can edit to unblock it.
     bip_->Block(ip);
+    if (b_.use_badip_txt) {
+      auto_blocked_.erase(ip);
+    } else {
+      // badip.txt is turned off, so nothing would read it there: keep it
+      // auto-blocked for good instead.
+      item.expiration = 0;
+    }
   }
-  Save();
+  save_locked();
 }
 
 bool AutoBlocker::Connection(const std::string& ip) {
@@ -166,37 +181,46 @@ bool AutoBlocker::Connection(const std::string& ip) {
   //
   std::lock_guard<std::mutex> lock(mu_);
 
-  if (blocked(ip)) {
+  if (blocked_locked(ip)) {
     // We have an auto-block and we're still blocked.
     LOG(INFO) << "Still in auto-block for ip: " << ip;
+    return false;
+  }
+  if (b_.use_badip_txt && bip_ && bip_->IsBlocked(ip)) {
+    // Blocked for good, so don't start counting it again (which would
+    // start a new, short auto-block). When the sysop has turned
+    // badip.txt off, it's not a block, so neither is this.
+    LOG(INFO) << "Already in badip.txt: " << ip;
     return false;
   }
 
   const auto auto_bl_sessions = b_.auto_bl_sessions;
   const auto auto_bl_seconds = b_.auto_bl_seconds;
-  const auto oldest_in_window = now.to_time_t() - auto_bl_seconds;
+  const auto now_t = now.to_time_t();
+  const auto oldest_in_window = now_t - auto_bl_seconds;
+  const auto drop_old = [oldest_in_window](std::multiset<time_t>& times) {
+    times.erase(times.begin(), times.lower_bound(oldest_in_window));
+  };
+
+  // Forget addresses whose connections have all aged out, at most once
+  // per window, so sessions_ doesn't keep every address ever seen.
+  if (now_t - last_sweep_ >= auto_bl_seconds) {
+    last_sweep_ = now_t;
+    std::erase_if(sessions_, [&](auto& kv) {
+      drop_old(kv.second);
+      return kv.second.empty();
+    });
+  }
 
   auto& s = sessions_[ip];
-  s.emplace(now.to_time_t());
-  if (s.size() == 1) {
-    VLOG(1) << "OK: num sessions: " << size_int(s);
-    return true;
-  }
-
-  for (auto iter = s.begin(); iter != s.end();) {
-    if (*iter < oldest_in_window) {
-      VLOG(1) << "Erasing old session for IP: " << ip;
-      iter = s.erase(iter);
-    } else {
-      ++iter;
-    }
-  }
-
-  if (ssize(s) >= auto_bl_sessions) {
+  drop_old(s);
+  s.emplace(now_t);
+  // A connection on its own is never a burst, whatever auto_bl_sessions is.
+  if (s.size() > 1 && ssize(s) >= auto_bl_sessions) {
     LOG(INFO) << "Blocking since we have " << s.size() << " sessions within " << auto_bl_seconds
               << " seconds.";
     // Don't do the hard block here, just escalate.
-    escalate_block(ip);
+    escalate_block_locked(ip);
     return false;
   }
   VLOG(1) << "OK: num sessions: " << size_int(s);
@@ -210,15 +234,35 @@ void serialize(Archive & ar, auto_blocked_entry_t &a) {
 }
 
 bool AutoBlocker::Save() {
+  std::lock_guard lock(mu_);
+  return save_locked();
+}
+
+bool AutoBlocker::save_locked() {
   LOG(INFO) << "AutoBlocker: Save";
   JsonFile<std::map<std::string, auto_blocked_entry_t>> file(FilePath(datadir_, "wwivd.autoblock.json"), "autoblock", auto_blocked_);
   return file.Save();
 }
 
+std::map<std::string, std::multiset<time_t>> AutoBlocker::recent_sessions() const {
+  std::lock_guard lock(mu_);
+  return sessions_;
+}
+
+std::map<std::string, auto_blocked_entry_t> AutoBlocker::auto_blocked() const {
+  std::lock_guard lock(mu_);
+  return auto_blocked_;
+}
+
 bool AutoBlocker::blocked(const std::string& ip) const {
+  std::lock_guard lock(mu_);
+  return blocked_locked(ip);
+}
+
+bool AutoBlocker::blocked_locked(const std::string& ip) const {
   const auto now = clock_.Now();
   if (const auto iter = auto_blocked_.find(ip); iter != std::end(auto_blocked_)) {
-    if (iter->second.expiration > now.to_time_t()) {
+    if (iter->second.expiration == 0 || iter->second.expiration > now.to_time_t()) {
       // We have an auto-block and we're still blocked.
       LOG(INFO) << "Still in auto-block for ip: " << ip;
       return true;

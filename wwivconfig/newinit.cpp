@@ -28,6 +28,7 @@
 #include "localui/input.h"
 #include "localui/ui_win.h"
 #include "localui/wwiv_curses.h"
+#include "sdk/chains.h"
 #include "sdk/filenames.h"
 #include "sdk/subxtr.h"
 #include "sdk/user.h"
@@ -298,13 +299,13 @@ static void init_files(UIWindow* window, const std::string& bbsdir, bool unzip_f
   window->Puts(".\n");
 
   window->SetColor(SchemeId::PROMPT);
-  window->Puts("Copying String and Miscellaneous files.\n");
+  window->Puts("Copying String and Miscellaneous Files.\n");
   window->SetColor(SchemeId::NORMAL);
 
   window->Puts(".\n");
 
   window->SetColor(SchemeId::PROMPT);
-  window->Puts("Decompressing archives.  Please wait");
+  window->Puts("Decompressing archives.  Please wait...\n");
   window->SetColor(SchemeId::NORMAL);
 
   if (unzip_files) {
@@ -313,14 +314,17 @@ static void init_files(UIWindow* window, const std::string& bbsdir, bool unzip_f
     unzip_file(window, "scripts.zip", "scripts");
     unzip_file(window, "data.zip", "data");
     unzip_file(window, "menus.zip", "menus");
-    unzip_file(window, "regions.zip", StrCat("data", File::pathSeparatorChar, "regions"));
-    unzip_file(window, "zip-city.zip", StrCat("data", File::pathSeparatorChar, "zip-city"));
-
-#ifdef WIN32
-    // Unzip netfoss to "${WWIV_DIR}/netfoss"
-    unzip_file(window, "netf124.zip", "netfoss");
-#endif
+    unzip_file(window, "regions.zip", FilePath("data", "regions").string());
+    unzip_file(window, "zip-city.zip", FilePath("data", "zip-city").string());
   }
+
+#ifdef _WIN32
+  // NetFoss isn't bundled with WWIV any more (#1664).
+  window->SetColor(SchemeId::PROMPT);
+  window->Puts("\nNetFoss isn't included with WWIV. To run DOS doors with it, download\n");
+  window->Puts(fmt::format("{}\nand unzip it into the netfoss directory. See {}\n",
+                           wwiv::sdk::kNetFossZipUrl, wwiv::sdk::kNetFossDocsUrl));
+#endif
 
   window->SetColor(SchemeId::NORMAL);
 }
@@ -332,8 +336,8 @@ bool new_init(UIWindow* window, const std::string& bbsdir, bool unzip_files) {
       "temp/4", "batch",       "batch/1",      "batch/2",       "batch/3", "batch/4",
       "logs"};
   window->SetColor(SchemeId::PROMPT);
-  window->Puts("\n\nNow performing installation.  Please wait...\n\n");
-  window->Puts("Creating Directories\n");
+  window->Puts("\n\nPerforming initial installation.  Please wait...\n\n");
+  window->Puts("Creating Directories.\n");
   window->SetColor(SchemeId::NORMAL);
   for (const auto& dirname : dirnames) {
     window->SetColor(SchemeId::NORMAL);

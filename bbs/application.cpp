@@ -37,6 +37,7 @@
 #include "bbs/subedit.h"
 #include "bbs/syschat.h"
 #include "bbs/sysopf.h"
+#include "bbs/hangup_signal.h"
 #include "bbs/sysoplog.h"
 #include "bbs/utility.h"
 #include "bbs/tag.h"
@@ -192,6 +193,7 @@ Application::Application(LocalIO* localIO)
 
 Application::~Application() {
   if (comm_ && sess().ok_modem_stuff()) {
+    wwiv::bbs::StopHangupOnSignal();
     comm_->close(false);
     comm_.reset(nullptr);
   }
@@ -298,6 +300,11 @@ void Application::CreateComm(unsigned int nHandle, unsigned int /* parent_pid*/,
   }
   bout.SetComm(comm_.get());
   bin.SetComm(comm_.get());
+  if (type == CommunicationType::TELNET || type == CommunicationType::SSH) {
+    // So wwivd's shutdown (SIGHUP) or systemd's (SIGTERM) logs the caller
+    // off instead of killing the BBS.
+    wwiv::bbs::HangupOnSignal(static_cast<int>(nHandle));
+  }
 }
 
 void Application::SetCommForTest(RemoteIO* remote_io) {
@@ -852,6 +859,9 @@ int Application::Run(int argc, char* argv[]) {
   cmdline.add_argument({"sysop_cmd", 'c', "Executes a sysop command (b/c/d)", ""});
   cmdline.add_argument(BooleanCommandLineArgument{"debug", 'd', "Debug WWIVbasic Scripts", false});
   cmdline.add_argument({"debug_port", "Debug WWIVbasic Script Port Number", "9948"});
+  // Chose the BASIC engine while there were two; accepted and ignored, so
+  // command lines that still pass it keep working.
+  cmdline.add_argument({"basic_engine", "Ignored (wwivbasic is the only BASIC engine)", ""});
   cmdline.add_argument(
       BooleanCommandLineArgument{"beginday", 'e', "Load for beginday event only", false});
   cmdline.add_argument({"handle", 'h', "Socket handle", "0"});
@@ -918,6 +928,9 @@ int Application::Run(int argc, char* argv[]) {
   if (debug) {
     auto debug_port = cmdline.iarg("debug_port");
     sess().debug_wwivbasic_port(debug_port);
+  }
+  if (!cmdline.sarg("basic_engine").empty()) {
+    LOG(WARNING) << "Ignoring --basic_engine: wwivbasic is the only BASIC engine.";
   }
 
   auto this_usernum_from_commandline = static_cast<uint16_t>(cmdline.iarg("user_num"));
@@ -1092,8 +1105,12 @@ int Application::Run(int argc, char* argv[]) {
   if (!run_basic.empty()) {
     const auto eff_user = std::max<int>(this_usernum_from_commandline, 1);
     ReadCurrentUser(eff_user);
-    reset_effective_sl();
     sess().user_num(eff_user);
+    // As at logon: the user's qscan pointers, then the conferences and subs
+    // they can use (usub), which scripts such as wwiv.msg's read.
+    read_qscn(eff_user, sess().qsc, false);
+    reset_effective_sl();
+    changedsl();
     if (!wwiv::bbs::basic::RunBasicScript(run_basic)) {
       LOG(ERROR) << "Error running WWIVbasic script: '" << run_basic;
       return errorlevel_;
@@ -1215,6 +1232,29 @@ void Application::set_config_for_test(const wwiv::sdk::Config& config) {
   } else {
     *config_ = config;
   }
+}
+
+void Application::init_status_and_instances_for_test() {
+  statusMgr = std::make_unique<StatusMgr>(config()->datadir());
+  instances_ = std::make_unique<Instances>(*config());
+  nets_ = std::make_unique<Networks>(*config());
+}
+
+void Application::init_message_areas_for_test() {
+  read_networks();
+  // With no subs file there are no subs, which is fine for a test.
+  read_subs();
+  create_message_api();
+}
+
+void Application::init_file_areas_for_test() {
+  read_dirs();
+  fileapi_ = std::make_unique<files::FileApi>(config_->datadir());
+}
+
+void Application::init_users_for_test() {
+  user_manager_ = std::make_unique<UserManager>(*config_);
+  read_names();
 }
 
 /** Returns the WWIV Names.LST Config Object. */
@@ -1425,6 +1465,8 @@ void Application::Hangup(hangup_type_t t) {
     return;
   }
   sess().hangup(true);
+  // Before the socket is closed and its number can be reused.
+  wwiv::bbs::StopHangupOnSignal();
   // Force close the socket to stop it from waiting for the caller.
   // TODO - See if this should happen somewhere else.
   comm_->close(false);

@@ -6,6 +6,9 @@ set(WWIVD_SOURCES
 	ips.cpp
 	nets.cpp
     node_manager.cpp
+    node_process.cpp
+    sessions.cpp
+    signals.cpp
     wwivd_http.cpp
     wwivd_non_http.cpp
     )
@@ -34,8 +37,15 @@ target_link_libraries(wwivd wwivd_lib)
 if (WWIV_BUILD_TESTS)
 
   set(test_sources
+    nets_test.cpp
+    node_process_test.cpp
+    sessions_test.cpp
+    wwivd_http_test.cpp
     wwivd_non_http_test.cpp
   )
+  if (UNIX)
+    list(APPEND test_sources wwivd_unix_test.cpp)
+  endif()
   list(APPEND test_sources wwivd_test_main.cpp)
 
   add_executable(wwivd_tests ${test_sources})

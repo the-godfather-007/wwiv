@@ -19,10 +19,13 @@
 #ifndef INCLUDED_WWIV_WWIV_WWIVD_H
 #define INCLUDED_WWIV_WWIV_WWIVD_H
 
+#include "core/net.h"
+#include "sdk/config.h"
+#include "wwivd/sessions.h"
+#include <filesystem>
+#include <functional>
 #include <string>
 #include <tuple>
-#include <core/net.h>
-#include "sdk/config.h"
 
 namespace wwiv::sdk {
 class wwivd_config_t;
@@ -30,20 +33,41 @@ class wwivd_config_t;
 
 namespace wwiv::wwivd {
 class NodeManager;
+class Sessions;
 }
 
 void BeforeStartServer();
 void signal_handler(int mysignal);
-void SwitchToNonRootUser(const std::string& wwiv_user);
+/**
+ * When running as root, switches to wwiv_user (its uid, gid and groups) for
+ * good. Returns false if that fails, since wwivd must not go on running as
+ * root by mistake. Does nothing, and returns true, when not root.
+ */
+[[nodiscard]] bool SwitchToNonRootUser(const std::string& wwiv_user);
 
 /**
- * Executes a command and waits. 
- * If sock is > -1 then we'll close the socket after executing the command 
- * since this is the child socket.
- * pid and node_number is just used for logging.
+ * Executes a command and waits for it to exit.
+ *
+ * Takes ownership of sock (which may be empty). When it is valid, it is the
+ * only socket the child inherits, and this process's copy is closed as soon
+ * as the child has been started, so the connection drops when the child
+ * closes it. pid and node_number are only used for logging.
+ *
+ * The child starts in working_dir, or in wwivd's own directory (the BBS
+ * root) when it is empty. wwivd's current directory is never changed, since
+ * other threads are launching children at the same time.
+ *
+ * When sessions is given, the child is registered with it while it runs,
+ * so that shutdown can hang it up. On Unix the child gets its own process
+ * group, so that reaches whatever it starts too.
+ *
+ * started, when given, is called as soon as the child is running, with its
+ * pid and its id in sessions (0 without sessions).
  */
-bool ExecCommandAndWait(const wwiv::sdk::wwivd_config_t& wc, wwiv::wwivd::NodeManager& node_manager,
-                        const std::string& cmd, const std::string& pid, int node_number,
-                        SOCKET sock);
+bool ExecCommandAndWait(
+    const wwiv::sdk::wwivd_config_t& wc, wwiv::wwivd::NodeManager& node_manager,
+    const std::string& cmd, const std::string& pid, int node_number, wwiv::core::SocketHandle sock,
+    const std::filesystem::path& working_dir = {}, wwiv::wwivd::Sessions* sessions = nullptr,
+    const std::function<void(int pid, wwiv::wwivd::child_id_t child)>& started = {});
 
 #endif

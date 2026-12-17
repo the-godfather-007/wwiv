@@ -416,7 +416,7 @@ static void insert_after_routing(std::string& text, const std::string& text2inse
 // Give us 3000 extra bytes to play with in the message text
 static constexpr int PAD_SPACE = 3000;
 
-// Takes text, deletes all ascii '10' and converts '13' to '227' (ã)
+// Takes text, deletes all ascii '10' and converts '13' to '227' (CP437 pi)
 // And does other conversions as specified
 // TODO(rushfan): This whole thing needs to be redone.
 static std::string make_qwk_ready(const std::string& text, const std::string& address) {
@@ -713,8 +713,10 @@ void finish_qwk(qwk_state *qwk_info) {
   if (!qwk_info->abort) {
     auto parem1 = FilePath(a()->sess().dirs().qwk_directory(), qwkname);
     auto parem2 = FilePath(a()->sess().dirs().qwk_directory(), "*.*");
-    wwiv::bbs::CommandLine cl(a()->arcs[archiver].arca);
-    cl.args(parem1.string(), parem2.string());
+    const auto add_cmd = a()->arcs[archiver].arca;
+    wwiv::bbs::CommandLine cl(add_cmd);
+    cl.args(quote_arg_for_command(add_cmd, 1, parem1.string()),
+            quote_arg_for_command(add_cmd, 2, parem2.string()));
     ExecuteExternalProgram(cl, a()->spawn_option(SPAWNOPT_ARCH_A));
 
     qwk_file_to_send = FilePath(a()->sess().dirs().qwk_directory(), qwkname).string();
@@ -726,7 +728,7 @@ void finish_qwk(qwk_state *qwk_info) {
       qwk_info->abort = true;
       return;
     }
-    numbytes = qwk_file_to_send_file.length();
+    numbytes = static_cast<long>(qwk_file_to_send_file.length());
 
     if (numbytes == 0L) {
       bout.outstr("File has nothing in it.");

@@ -66,9 +66,7 @@ static bool okansi(const wwiv::sdk::User& user) {
 }
 
 void Output::SetLocalIO(LocalIO* local_io) {
-  // We would use user().screen_width() but I don't think we
-  // have a live user when we create this.
-  screen_ = std::make_unique<LocalIOScreen>(local_io, 80);
+  screen_ = std::make_unique<LocalIOScreen>(local_io);
   AnsiCallbacks cb;
   cb.move_ = [&](int /* x */, int /* y */) { ansi_movement_occurred_ = true; };
   ansi_ = std::make_unique<Ansi>(screen_.get(), cb, static_cast<uint8_t>(0x07));
@@ -180,6 +178,21 @@ void Output::SavePosition() {
 
 void Output::RestorePosition() {
   outstr("\x1b[u");
+  // xterm, PuTTY and xterm.js (the web terminal) treat CSI u like DECRC and
+  // also restore the colors that were active at CSI s. SyncTERM and ANSI.SYS
+  // restore only the position. Re-send the current color so the terminal
+  // matches curatr() either way; otherwise text written after a restore (for
+  // example the caller's typing and Backspace in Input1's blue input field)
+  // comes out in the stale color, and the input field looks like it does not
+  // track the cursor.
+  if (okansi(user())) {
+    const auto saved_x{x_};
+    const auto attr = curatr();
+    // Passing a different "current" attribute forces makeansi to emit a
+    // full reset plus foreground, background and intensity.
+    outstr(makeansi(attr, attr ^ 0x88));
+    x_ = saved_x;
+  }
 }
 
 void Output::nl(int num_lines) {
@@ -190,7 +203,7 @@ void Output::nl(int num_lines) {
     outstr("\r\n");
     core::bus().invoke(ProcessInstanceMessages{});
   }
-  x_ = 1;
+  x_ = 0;
 }
 
 void Output::bs() {
@@ -551,9 +564,10 @@ int Output::outchr(char c, bool use_buffer) {
 
   if (sess().outcom() && c != TAB) {
     if (c == SOFTRETURN) {
-#ifdef __unix__
+      // Always send CR before LF, so text with bare LFs (e.g. .pro or .msg
+      // files copied from a Unix BBS) doesn't stair-step on the caller's
+      // terminal. An extra CR after one already sent is harmless.
       rputch('\r', use_buffer);
-#endif  // __unix__
       rputch('\n', use_buffer);
     } else {
       rputch(c, use_buffer);

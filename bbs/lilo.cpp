@@ -54,6 +54,7 @@
 #include "core/scope_exit.h"
 #include "core/stl.h"
 #include "core/strings.h"
+#include "core/textfile.h"
 #include "core/version.h"
 #include "fmt/printf.h"
 #include "local_io/wconstants.h"
@@ -442,13 +443,14 @@ static void FixUserLinesAndColors() {
   if (a()->user()->GetNumExtended() > a()->max_extend_lines) {
     a()->user()->SetNumExtended(a()->max_extend_lines);
   }
-  if (a()->user()->raw_color(8) == 0 || a()->user()->raw_color(9) == 0) {
-    a()->user()->color(8, a()->newuser_colors[8]);
-    a()->user()->color(9, a()->newuser_colors[9]);
-  }
+  // Reset any color slot that is zero (black on black).
+  const auto colors_fixed =
+      a()->user()->fix_zeroed_colors(a()->newuser_colors, a()->newuser_bwcolors);
 
-  // Query screen size if mismatch.
-  if (detect_screensize()) {
+  // Query screen size if mismatch. Also persist repaired colors now so a
+  // dropped connection does not lose the fix.
+  const auto size_changed = detect_screensize();
+  if (size_changed || colors_fixed) {
     a()->WriteCurrentUser();
   }
 }
@@ -1037,6 +1039,10 @@ void logoff() {
       smwFile.set_length(w * sizeof(shortmsgrec));
     }
   }
+  // Pick up any sysop edit made while this user was online before the final
+  // write, which would otherwise overwrite it, and before the scratch
+  // directory (and any unread readuser.wwiv) is cleaned up.
+  check_for_user_changed_semaphore();
   a()->WriteCurrentUser();
   write_qscn(a()->sess().user_num(), a()->sess().qsc, false);
 }

@@ -51,3 +51,61 @@ TEST(Cp437Test, EmptyString) {
   const auto s = cp437_to_utf8("");
   EXPECT_EQ("", s);
 }
+
+TEST(Cp437Test, Utf8ToCp437_Ascii) { EXPECT_EQ("Hello World", utf8_to_cp437("Hello World")); }
+
+TEST(Cp437Test, Utf8ToCp437_Accents) {
+  // e-acute (U+00E9) is 0x82 and n-tilde (U+00F1) is 0xA4 in CP437.
+  EXPECT_EQ("caf\x82 ma\xa4" "ana", utf8_to_cp437("caf\xc3\xa9 ma\xc3\xb1" "ana"));
+  // Full block (U+2588) is 0xDB.
+  EXPECT_EQ("\xdb", utf8_to_cp437("\xe2\x96\x88"));
+}
+
+TEST(Cp437Test, Utf8ToCp437_Unknown) {
+  // U+20AC (euro) is not in CP437.
+  EXPECT_EQ("1?", utf8_to_cp437("1\xe2\x82\xac"));
+  EXPECT_EQ("a_", utf8_to_cp437("a\xff", '_'));
+  // Truncated sequence.
+  EXPECT_EQ("?", utf8_to_cp437("\xc3"));
+}
+
+TEST(Cp437Test, Utf8ToCp437_Invalid) {
+  // Overlong encodings must not smuggle in NUL, '/' or other ASCII.
+  EXPECT_EQ(std::string("a?b"), utf8_to_cp437("a\xc0\x80" "b"));
+  EXPECT_EQ("?", utf8_to_cp437("\xc1\xbf"));
+  EXPECT_EQ("?", utf8_to_cp437("\xe0\x80\xaf"));
+  EXPECT_EQ("?", utf8_to_cp437("\xf0\x80\x80\xaf"));
+  // Overlong 3 byte form of U+00E9 (would otherwise be CP437 0x82).
+  EXPECT_EQ("?", utf8_to_cp437("\xe0\x83\xa9"));
+  // UTF-16 surrogates and code points past U+10FFFF.
+  EXPECT_EQ("?", utf8_to_cp437("\xed\xa0\x80"));
+  EXPECT_EQ("?", utf8_to_cp437("\xed\xbf\xbf"));
+  EXPECT_EQ("?", utf8_to_cp437("\xf4\x90\x80\x80"));
+  // The shortest form still works; valid code points CP437 lacks are unknown.
+  EXPECT_EQ("\x82", utf8_to_cp437("\xc3\xa9"));
+  EXPECT_EQ("?", utf8_to_cp437("\xc2\x80"));
+  EXPECT_EQ("?", utf8_to_cp437("\xef\xbf\xbd"));
+  EXPECT_EQ("?", utf8_to_cp437("\xf4\x8f\xbf\xbf"));
+}
+
+TEST(Cp437Test, Utf8ToCp437_RoundTrip) {
+  std::string all;
+  for (auto c = 0x80; c <= 0xff; c++) {
+    all.push_back(static_cast<char>(c));
+  }
+  std::string utf8;
+  for (const auto c : all) {
+    char buf[8]{};
+    const auto cp = static_cast<uint32_t>(cp437_to_utf8(static_cast<uint8_t>(c)));
+    if (cp < 0x800) {
+      buf[0] = static_cast<char>(0xc0 | (cp >> 6));
+      buf[1] = static_cast<char>(0x80 | (cp & 0x3f));
+    } else {
+      buf[0] = static_cast<char>(0xe0 | (cp >> 12));
+      buf[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3f));
+      buf[2] = static_cast<char>(0x80 | (cp & 0x3f));
+    }
+    utf8.append(buf);
+  }
+  EXPECT_EQ(all, utf8_to_cp437(utf8));
+}

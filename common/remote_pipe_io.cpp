@@ -155,13 +155,16 @@ unsigned int RemotePipeIO::read(char* buffer, unsigned int count) {
   auto* temp = buffer;
 
   std::lock_guard<std::mutex> lock(mu_);
-  while (!queue_.empty() && num_read <= count) {
+  // Never writes past buffer[count - 1]; NUL terminates only if there's room.
+  while (!queue_.empty() && num_read < count) {
     const auto ch = queue_.front();
     queue_.pop_front();
     *temp++ = ch;
     num_read++;
   }
-  *temp = '\0';
+  if (num_read < count) {
+    *temp = '\0';
+  }
   return num_read;
 }
 
@@ -265,6 +268,12 @@ void RemotePipeIO::PipeLoop() {
   try {
     while (true) {
       if (stop_.load()) {
+        return;
+      }
+      if (!data_pipe_.IsOpen()) {
+        // wwivd closed its end (the caller hung up). connected() now
+        // returns false, so the BBS will notice and hang up this node.
+        LOG(INFO) << "PipeLoop: data pipe closed by wwivd; exiting.";
         return;
       }
       if (!data_pipe_.peek()) {

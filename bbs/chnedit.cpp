@@ -21,6 +21,7 @@
 #include "bbs/bbs.h"
 #include "bbs/bbsutl.h"
 #include "bbs/bbsutl1.h"
+#include "bbs/dropfile.h"
 #include "bbs/finduser.h"
 #include "bbs/utility.h"
 #include "common/com.h"
@@ -80,6 +81,7 @@ void ShowChainCommandLineHelp() {
   bout.outstr("|#1  %R |#9 DOOR.SYS Full Pathname\r\n");
   bout.outstr("|#1  %S |#9 Com Port Baud Rate\r\n");
   bout.outstr("|#1  %T |#9 Minutes Remaining\r\n");
+  bout.outstr("|#1  %V |#9 User Number\r\n");
   bout.outstr("|#1  %U |#9 Users Handle (primary name)\r\n");
   bout.outstr("|#1  %Z |#9Socket port/path '12345' or '/wwiv/bbs/e/1/scratch/wwiv.sock'\r\n");
   bout.nl();
@@ -159,7 +161,8 @@ static std::string chain_exec_mode_to_string(const chain_exec_mode_t& t) {
                                  "|#3STDIO",
                                  "|#5NetFoss",
                                  "|#7Listen Socket Port",
-                                 "|#7Listen UNIX Socket"};
+                                 "|#7Listen UNIX Socket",
+                                 "|#7WWIVFOSS (Socket Port)"};
 #endif
   try {
     return names.at(static_cast<size_t>(t));
@@ -180,6 +183,12 @@ static void modify_chain(ssize_t chain_num) {
     bout.print("|#9C) ACS          : |#2{}\r\n", c.acs);
     bout.print("|#9D) ANSI         : |#2{}\r\n", (c.ansi ? "|#2Required" : "|#5Optional"));
     bout.print("|#9E) Exec Mode    : |#2{}\r\n", chain_exec_mode_to_string(c.exec_mode));
+    if (c.exec_mode == chain_exec_mode_t::netfoss && !netfoss_installed(a()->netfoss_dir())) {
+      // NetFoss isn't bundled with WWIV (#1664), so point the sysop at it.
+      bout.print("|#6   NetFoss isn't installed in {}\r\n", a()->netfoss_dir().string());
+      bout.print("|#6   Download {}\r\n", kNetFossZipUrl);
+      bout.print("|#6   and unzip it there. See {}\r\n", kNetFossDocsUrl);
+    }
     const auto launch_from = YesNoStringList(c.dir == chain_exec_dir_t::temp, "Temp/Node Directory",
                                              "BBS Root Directory");
     if (c.exec_mode == chain_exec_mode_t::netfoss) {
@@ -234,7 +243,7 @@ static void modify_chain(ssize_t chain_num) {
       bout.cls();
       ShowChainCommandLineHelp();
       bout.outstr("\r\n|#9Enter Command Line.\r\n|#7:");
-      c.filename = bin.input_cmdline(c.filename, 79);
+      c.filename = bin.input_cmdline(c.filename, 160);
     } break;
     case 'C': {
       bout.nl();
@@ -255,8 +264,9 @@ static void modify_chain(ssize_t chain_num) {
       if (c.exec_mode == chain_exec_mode_t::netfoss) {
         c.exec_mode++;
       }
-      if (c.exec_mode == chain_exec_mode_t::sock_port ||
-          c.exec_mode == chain_exec_mode_t::sock_unix) {
+      while (c.exec_mode == chain_exec_mode_t::sock_port ||
+             c.exec_mode == chain_exec_mode_t::sock_unix ||
+             c.exec_mode == chain_exec_mode_t::sock_wwivfoss) {
         c.exec_mode++;
       }
 #elif defined(__unix__)
@@ -290,7 +300,7 @@ static void modify_chain(ssize_t chain_num) {
       c.usage = bin.input_number(c.usage);
     } break;
     case 'J':
-      modify_chain_sponsors(chain_num, c);
+      modify_chain_sponsors(static_cast<int>(chain_num), c);
       break;
     case 'K': {
 #ifdef _WIN32

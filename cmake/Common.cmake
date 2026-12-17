@@ -6,20 +6,26 @@ message(VERBOSE "WWIV Common CMake Module.")
 list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake/Modules)
 list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake/Modules/sanitizers)
 # Need https://github.com/USCiLab/cereal/issues/631 in a build we pull first to move to 20.
-set (CMAKE_CXX_STANDARD 17)
+set (CMAKE_CXX_STANDARD 23)
 set (CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(WWIV_BUILD_TESTS "Build WWIV test programs" ON)
 option(WWIV_SSH_CRYPTLIB "Include support for SSH using Cryptlib" ON)
-option(WWIV_ZIP_INSTALL_FILES "Create the zip files for data, gfiles, etc" ON)
-option(WWIV_INSTALL "Create install packages for both zip files and binaries." ON)
+# Packaging is OFF by default so developer builds skip it. Release builds turn
+# both on: the *-release presets and builds/jenkins/wwiv/build* (used by CI).
+option(WWIV_INSTALL "Create install packages for both zip files and binaries." OFF)
+option(WWIV_ZIP_INSTALL_FILES "Create the zip files for data, gfiles, etc. Requires WWIV_INSTALL." OFF)
+if(WWIV_ZIP_INSTALL_FILES AND NOT WWIV_INSTALL)
+  message(WARNING "WWIV_ZIP_INSTALL_FILES=ON is ignored because WWIV_INSTALL is OFF. "
+                  "Pass -DWWIV_INSTALL=ON as well to build the zip files.")
+endif()
 option(WWIV_USE_PIPES "Enable Named Pipes support for WWIV." ON)
 
 ############################################################################### 
 #
 # Build variables to come from Jenkins, environment, etc.
 
-set(WWIV_RELEASE "5.9.0" CACHE STRING "WWIV Release Major Version to 3 digits")
+set(WWIV_RELEASE "5.10.0" CACHE STRING "WWIV Release Major Version to 3 digits")
 set(WWIV_BUILD_NUMBER "development" CACHE STRING "WWIV Build Number")
 set(WWIV_ARCH "x86" CACHE STRING "x86 or x64")
 set(WWIV_DISTRO "unknown" CACHE STRING "WWIV OS Distribution e.g. (win-x86 | linux-debian10) ")
@@ -49,14 +55,21 @@ set(CPACK_RESOURCE_FILE_README "${CMAKE_SOURCE_DIR}/README.md")
 set(CPACK_SOURCE_GENERATOR "TGZ;ZIP")
 
 file(TO_NATIVE_PATH "C:/wwiv" C_WWIV_PATH)
-set(CPACK_NSIS_INSTALL_ROOT "${C_WWIV_PATH}")
+set(CPACK_NSIS_INSTALL_ROOT "C:/wwiv")
 
 set(CPACK_NSIS_PACKAGE_NAME "WWIV BBS Software")
 set(CPACK_NSIS_URL_INFO_ABOUT "http://www.wwivbbs.org")
 set(CPACK_NSIS_CONTACT "http://docs.wwivbbs.org")
 
 set(CPACK_PACKAGE_INSTALL_DIRECTORY "")
-include(CPack)
+# Only set up cpack when there are install rules to package.  Otherwise cpack
+# would quietly make an empty archive.  Without CPackConfig.cmake it fails
+# ("CPack project name not specified"); configure with -DWWIV_INSTALL=ON.
+if(WWIV_INSTALL)
+  include(CPack)
+else()
+  message(STATUS "WWIV_INSTALL is OFF: cpack is not available in this build directory")
+endif()
 
 
 message(STATUS "WWIV Build Number: ${WWIV_RELEASE}.${WWIV_BUILD_NUMBER}")
@@ -65,15 +78,15 @@ message(STATUS "WWIV Build Number: ${WWIV_RELEASE}.${WWIV_BUILD_NUMBER}")
 macro(ENSURE_MINIMUM_COMPILER_VERSIONS)
   # Set minimum GCC version
   # See https://stackoverflow.com/questions/14933172/how-can-i-add-a-minimum-compiler-version-requisite
-  if (CMAKE_COMPILER_IS_GNUCC AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 8.3)
-      message(FATAL_ERROR "Require at least gcc-10.0; found: ${CMAKE_CXX_COMPILER_VERSION}")
+  if (CMAKE_COMPILER_IS_GNUCC AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14.0)
+      message(FATAL_ERROR "Require at least gcc 14.0; found: ${CMAKE_CXX_COMPILER_VERSION}")
   endif()
 
   if (MSVC)
     if (${MSVC_VERSION} LESS 1932)
       # See https://docs.microsoft.com/en-us/cpp/preprocessor/predefined-macros
       # for versions
-      message(FATAL_ERROR "Require at least MSVC 2022 16.2 (1932); Found: ${MSVC_VERSION}")
+      message(FATAL_ERROR "Require at least Visual Studio 2022 17.2 (MSVC 1932); Found: ${MSVC_VERSION}")
     endif()
   endif()
 endmacro(ENSURE_MINIMUM_COMPILER_VERSIONS)
@@ -149,7 +162,7 @@ MACRO(MACRO_ENSURE_OUT_OF_SOURCE_BUILD)
   IF(insource OR insourcesubdir)
     MESSAGE(FATAL_ERROR 
     "${PROJECT_NAME} requires an out of source build.
-     Please see https://github.com/wwivbbs/wwiv#out-of-source-build-warning
+     Please see https://github.com/wwivbbs/wwiv#troubleshooting
      This process created the file `CMakeCache.txt' and the directory `CMakeFiles'.
      Please delete them before re-running cmake."
     )
@@ -183,3 +196,33 @@ IF(${CMAKE_BUILD_TYPE} STREQUAL "Debug")
   message(VERBOSE "Defining _DEBUG macro for debug build")
   ADD_DEFINITIONS(-D_DEBUG)
 ENDIF()
+
+# On Windows, copy the DLLs that a target links against (e.g. cryptlib's
+# cl32.dll) next to the target's executable after it is built, so it can be
+# run (and its tests discovered and run by ctest) straight from the build
+# directory.
+#
+# Only call this for targets that link at least one imported SHARED library,
+# since "cmake -E copy_if_different" fails when given no files.
+#
+# Note: call this before gtest_discover_tests() for the same target, so the
+# DLLs are in place when test discovery runs the executable.
+function(wwiv_copy_runtime_dlls target)
+  if (NOT WIN32)
+    return()
+  endif()
+  if (CMAKE_VERSION VERSION_GREATER_EQUAL "3.21")
+    set(dlls "$<TARGET_RUNTIME_DLLS:${target}>")
+  elseif (TARGET cryptlib)
+    # Older CMake has no $<TARGET_RUNTIME_DLLS>; cryptlib is the one we need.
+    set(dlls "$<TARGET_FILE:cryptlib>")
+  else()
+    return()
+  endif()
+  add_custom_command(
+    TARGET ${target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${dlls} "$<TARGET_FILE_DIR:${target}>"
+    COMMAND_EXPAND_LISTS
+    COMMENT "Copying runtime DLLs next to ${target}"
+  )
+endfunction()

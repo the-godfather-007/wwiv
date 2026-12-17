@@ -31,6 +31,10 @@ void script_ui(Config& config) {
   auto allow_script = config.scripting_enabled();
   auto enable_file = config.script_package_file_enabled();
   auto enable_os = config.script_package_os_enabled();
+  auto enable_msg = config.script_package_msg_enabled();
+  auto enable_msg_write = config.script_package_msg_write_enabled();
+  auto enable_user = config.script_package_user_enabled();
+  auto enable_files = config.script_package_files_enabled();
 
   auto y = 1;
   EditItems items{};
@@ -46,6 +50,22 @@ void script_ui(Config& config) {
             new BooleanEditItem(&enable_os),
     "Enable package wwiv.os (allows executing external binaries).", 1, y);
   ++y;
+  items.add(new Label("Enable Package MSG:"),
+            new BooleanEditItem(&enable_msg),
+    "Enable package wwiv.msg: read the message areas the user can read.", 1, y);
+  ++y;
+  items.add(new Label("Enable MSG Writing:"), new BooleanEditItem(&enable_msg_write),
+            "Let wwiv.msg post and delete messages, with the user's own rights.",
+            1, y);
+  ++y;
+  items.add(new Label("Enable Package USER:"),
+            new BooleanEditItem(&enable_user),
+    "Enable package wwiv.user: the caller, and other users' names.", 1, y);
+  ++y;
+  items.add(new Label("Enable Package FILES:"), new BooleanEditItem(&enable_files),
+            "Enable package wwiv.files: list the file areas the user can list.",
+            1, y);
+  ++y;
 
   items.relayout_items_and_labels();
   items.Run("Scripting Configuration");
@@ -53,4 +73,8 @@ void script_ui(Config& config) {
   config.scripting_enabled(allow_script);
   config.script_package_os_enabled(enable_os);
   config.script_package_file_enabled(enable_file);
+  config.script_package_msg_enabled(enable_msg);
+  config.script_package_msg_write_enabled(enable_msg_write);
+  config.script_package_user_enabled(enable_user);
+  config.script_package_files_enabled(enable_files);
 }

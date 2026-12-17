@@ -24,6 +24,9 @@
 #include "bbs/instmsg.h"
 #include "bbs/wqscn.h"
 #include "bbs/basic/basic.h"
+#include "common/context.h"
+#include "common/output.h"
+#include "core/file.h"
 #include "core/log.h"
 #include "local_io/local_io.h"
 #include "sdk/instance.h"
@@ -44,6 +47,9 @@ static int ExecuteExternalProgramNoScript(wwiv::bbs::CommandLine& commandLine, u
 
   // get ready to run it
   if (a()->sess().IsUserOnline()) {
+    // Pick up any sysop edit made while this user was online before writing
+    // the user for the external program, which would otherwise overwrite it.
+    check_for_user_changed_semaphore();
     a()->WriteCurrentUser();
     write_qscn(a()->sess().user_num(), a()->sess().qsc, false);
   }
@@ -88,6 +94,14 @@ static int ExecuteExternalProgramNoScript(wwiv::bbs::CommandLine& commandLine, u
 }
 
 int ExecuteExternalProgram(wwiv::bbs::CommandLine& cmdline, uint32_t flags) {
+  // Drop input the caller typed before the program starts, such as the rest
+  // of the line ending after a chain number (CR LF or CR NUL from telnet).
+  // Doors and scripts would read it as their first input, often while
+  // probing the terminal. Programs that read the connection directly also
+  // get it drained in exec_cmdline. Keys typed once the program is starting
+  // still reach it.
+  bout.dump();
+
   auto command_line = cmdline.cmdline();
   if (command_line.front() != '@') {
     return ExecuteExternalProgramNoScript(cmdline, flags);

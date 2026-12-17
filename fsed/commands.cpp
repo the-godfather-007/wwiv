@@ -23,9 +23,11 @@
 #include "common/quote.h"
 #include "core/stl.h"
 #include "fsed/model.h"
+#include "fsed/spell_ui.h"
 #include "fsed/view.h"
 #include "local_io/keycodes.h"
 #include "sdk/filenames.h"
+#include <cctype>
 #include <map>
 #include <utility>
 
@@ -49,6 +51,9 @@ std::map<int, fsed_command_id> CreateDefaultEditModeKeyMap() {
   map.emplace(CD, fsed_command_id::delete_line);
   map.emplace(COMMAND_END, fsed_command_id::cursor_end);
   map.emplace(CE, fsed_command_id::cursor_end);
+  // Ctrl-End (and the 256+ form used by some key paths) goes to EOF.
+  map.emplace(CEND, fsed_command_id::cursor_eof);
+  map.emplace(CEND + 256, fsed_command_id::cursor_eof);
   map.emplace(CK, fsed_command_id::delete_to_eol);
   map.emplace(CL, fsed_command_id::view_redraw);
   map.emplace(COMMAND_DELETE, fsed_command_id::delete_right);
@@ -56,10 +61,29 @@ std::map<int, fsed_command_id> CreateDefaultEditModeKeyMap() {
   map.emplace(ESC, fsed_command_id::menu);
   map.emplace(CI, fsed_command_id::toggle_insovr);
   map.emplace(RETURN, fsed_command_id::key_return);
-  map.emplace(SOFTRETURN, fsed_command_id::ignore);
   map.emplace(CP, fsed_command_id::input_wwiv_color);
   map.emplace(CW, fsed_command_id::delete_word_left);
   map.emplace(CX, fsed_command_id::delete_line_left);
+
+  // Word and document movement.  Ctrl-Left/Right/Home/End come in as
+  // COMMAND_C* from xterm/PuTTY (ESC[1;5D etc.) or as the raw DOS scan
+  // codes from a local console / doorway client.  Stock SyncTERM does
+  // not transmit those keys, so also bind Ctrl-B / Ctrl-F (word) and
+  // Ctrl-Q then R/C (WordStar top/end of file).  Ctrl-Z is a one-key
+  // "end of document" substitute.
+  map.emplace(COMMAND_CLEFT, fsed_command_id::cursor_word_left);
+  map.emplace(CLARROW, fsed_command_id::cursor_word_left);
+  map.emplace(CB, fsed_command_id::cursor_word_left);
+  map.emplace(COMMAND_CRIGHT, fsed_command_id::cursor_word_right);
+  map.emplace(CRARROW, fsed_command_id::cursor_word_right);
+  map.emplace(CF, fsed_command_id::cursor_word_right);
+  map.emplace(COMMAND_CHOME, fsed_command_id::cursor_bof);
+  map.emplace(CHOME, fsed_command_id::cursor_bof);
+  map.emplace(COMMAND_CEND, fsed_command_id::cursor_doc_end);
+  map.emplace(CEND, fsed_command_id::cursor_doc_end);
+  map.emplace(CZ, fsed_command_id::cursor_doc_end);
+  map.emplace(COMMAND_CDELETE, fsed_command_id::delete_word_right);
+  map.emplace(CQ, fsed_command_id::wordstar_quick);
 
   return map;
 }
@@ -99,15 +123,25 @@ bool FsedCommands::add(const FsedCommand& cmd) {
 static void show_fsed_menu(Context& ctx, FsedModel& ed, FsedView& view, MessageEditorData& data,
                            bool& done, bool& save) {
   view.fs().PutsCommandLine(
-      "|#9(|#2ESC|#9=Return, |#2A|#9=Abort, |#2Q|#9=Quote, |#2S|#9=Save, |#2D|#9=Debug, "
-      "|#2T|#9=Title, |#2?|#9=Help): ");
+      "|#9(|#2ESC|#9=Return, |#2A|#9=Abort, |#2Q|#9=Quote, |#2S|#9=Save, |#2C|#9=Spell, "
+      "|#2D|#9=Debug, |#2T|#9=Title, |#2?|#9=Help): ");
   const auto cmd = std::toupper(view.fs().bgetch() & 0xff);
   view.ClearCommandLine();
   switch (cmd) {
   case 'S':
     view.ClearCommandLine();
     view.fs().PutsCommandLine("");
+    // Spell check messages first (when enabled), ESC there returns to the
+    // editor. Not for plain files (text, ANSI or config files) since file
+    // names and config keys are not words. C still works there.
+    if (!view.file() && !fsed_spell_check(ctx, ed, view, spell_check_trigger_t::save)) {
+      break;
+    }
     done = save = true;
+    break;
+  case 'C':
+    view.ClearCommandLine();
+    fsed_spell_check(ctx, ed, view, spell_check_trigger_t::menu);
     break;
   case 'A':
     done = true;
@@ -176,6 +210,8 @@ bool FsedCommands::AddAll() {
                   [](FsedModel& ed, FsedView&, FsedState&) -> bool { return ed.delete_line(); }));
   add(FsedCommand(fsed_command_id::cursor_end, "cursor_end",
                   [](FsedModel& ed, FsedView&, FsedState&) -> bool { return ed.cursor_end(); }));
+  add(FsedCommand(fsed_command_id::cursor_eof, "cursor_eof",
+                  [](FsedModel& ed, FsedView&, FsedState&) -> bool { return ed.cursor_eof(); }));
   add(FsedCommand(fsed_command_id::delete_to_eol, "delete_to_eol",
                   [](FsedModel& ed, FsedView&, FsedState&) -> bool { return ed.delete_to_eol(); }));
   add(FsedCommand(fsed_command_id::view_redraw, "view_redraw",
@@ -214,6 +250,41 @@ bool FsedCommands::AddAll() {
   add(FsedCommand(
       fsed_command_id::delete_word_left, "delete_word_left",
       [](FsedModel& ed, FsedView&, FsedState&) -> bool { return ed.delete_word_left(); }));
+  add(FsedCommand(
+      fsed_command_id::delete_word_right, "delete_word_right",
+      [](FsedModel& ed, FsedView&, FsedState&) -> bool { return ed.delete_word_right(); }));
+  add(FsedCommand(fsed_command_id::cursor_word_left, "cursor_word_left",
+                  [](FsedModel& ed, FsedView&, FsedState&) -> bool { return ed.cursor_word_left(); }));
+  add(FsedCommand(fsed_command_id::cursor_word_right, "cursor_word_right",
+                  [](FsedModel& ed, FsedView&, FsedState&) -> bool { return ed.cursor_word_right(); }));
+  add(FsedCommand(fsed_command_id::cursor_bof, "cursor_bof",
+                  [](FsedModel& ed, FsedView&, FsedState&) -> bool { return ed.cursor_bof(); }));
+  add(FsedCommand(fsed_command_id::cursor_doc_end, "cursor_doc_end",
+                  [](FsedModel& ed, FsedView&, FsedState&) -> bool { return ed.cursor_doc_end(); }));
+  add(FsedCommand(fsed_command_id::wordstar_quick, "wordstar_quick",
+                  [](FsedModel& ed, FsedView& view, FsedState&) -> bool {
+                    // WordStar ^Q prefix: R = top of file, C = end of file,
+                    // S = start of line, D = end of line, A = word left,
+                    // F = word right.  Accept the letter with or without Ctrl.
+                    const int k = view.bgetch(ed) & 0xff;
+                    const int upper = (k >= 1 && k <= 26) ? (k + 'A' - 1) : std::toupper(k);
+                    switch (upper) {
+                    case 'R':
+                      return ed.cursor_bof();
+                    case 'C':
+                      return ed.cursor_doc_end();
+                    case 'S':
+                      return ed.cursor_home();
+                    case 'D':
+                      return ed.cursor_end();
+                    case 'A':
+                      return ed.cursor_word_left();
+                    case 'F':
+                      return ed.cursor_word_right();
+                    default:
+                      return true;
+                    }
+                  }));
   add(FsedCommand(
       fsed_command_id::delete_line_left, "delete_line_left",
       [](FsedModel& ed, FsedView&, FsedState&) -> bool { return ed.delete_line_left(); }));

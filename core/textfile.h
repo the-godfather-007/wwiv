@@ -45,7 +45,8 @@ typedef std::basic_ostream<char>&(ENDL_TYPE2)(std::basic_ostream<char>&);
     r | Read
     w | Write, Truncate if exists
     a | Append/Write.
-    d | DOS Text mode (always use \r\n, even on *nix)
+    d | DOS Text mode: every \n is written as \r\n, even on *nix
+      | (Write, WriteChar, WriteLine and operator<<)
     t | Text Mode (default)
     b | Binary Mode
     + | Read and Write
@@ -113,7 +114,7 @@ public:
   /** Writes a binary blob as binary data. */
   // ReSharper disable once CppMemberFunctionMayBeConst
   ssize_t WriteBinary(const void* buffer, ssize_t num) noexcept {
-    return static_cast<int>(fwrite(buffer, num, 1, file_));
+    return static_cast<ssize_t>(fwrite(buffer, static_cast<std::size_t>(num), 1, file_));
   }
 
   /** Reads one line of text, removing the `\r\n` in the end of the line. */

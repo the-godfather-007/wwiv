@@ -19,10 +19,12 @@
 #ifndef INCLUDED_COMMON_INPUT_H
 #define INCLUDED_COMMON_INPUT_H
 
+#include "common/input_line_editor.h"
 #include "common/iobase.h"
 #include "common/context.h"
 #include "common/remote_io.h"
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <set>
 #include <string>
@@ -36,7 +38,6 @@ extern wwiv::common::Input bin;
 namespace wwiv::common {
 
 // Text editing modes for input routines
-enum class InputMode { UPPER, MIXED, PROPER, FILENAME, FULL_PATH_NAME, CMDLINE, DATE, PHONE };
 
 template <typename T> struct input_result_t {
   T num{0};
@@ -62,6 +63,10 @@ public:
   bool bkbhitraw();
   bool bkbhit();
   char getkey(bool allow_extended_input = false);
+  // Queues keys to be read (by bgetch) before anything typed after them, as
+  // if they were typed again: for code that had to read keys while looking
+  // for one in particular (Ctrl-C, say). Keys that don't fit are dropped.
+  void type_ahead(const std::string& keys);
 
   // Key Timeouts
   [[nodiscard]] std::chrono::duration<double> key_timeout() const;
@@ -255,9 +260,6 @@ public:
 
 private:
   // Used by input_xxx
-  void Input1(char* out_text, const std::string& orig_text, int max_length, bool insert,
-              InputMode mode, bool auto_mpl);
-  // Used by input_xxx
   std::string Input1(const std::string& orig_text, int max_length, bool bInsert, InputMode mode, bool auto_mpl);
   // used by input_xxx
   void input1(char* out_text, int max_length, InputMode lc, bool crend, bool auto_mpl);
@@ -275,6 +277,9 @@ private:
   bool last_key_local_{true};
   int nsp_{0};
   bool okskey_{true};
+  // Set when a remote 0x08 (BS) is received. Used to treat a later 0x7F as
+  // Delete on ANSI-BBS terminals such as SyncTERM (see translate_cbackspace).
+  bool remote_sent_bs_{false};
 
   std::chrono::duration<double> non_sysop_key_timeout_ = std::chrono::minutes(3);
   std::chrono::duration<double> default_key_timeout_ = std::chrono::minutes(3);

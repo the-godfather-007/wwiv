@@ -16,31 +16,41 @@
 /*    language governing permissions and limitations under the License.   */
 /*                                                                        */
 /**************************************************************************/
+#include "wwivd/node_process.h"
 #include "wwivd/wwivd.h"
 
 #include "core/file.h"
 #include "core/log.h"
 #include "core/os.h"
+#include "core/scope_exit.h"
 #include "core/socket_connection.h"
 #include "core/strings.h"
 #include "sdk/wwivd_config.h"
 #include "wwivd/node_manager.h"
+#include "wwivd/sessions.h"
+#include "wwivd/signals.h"
 #include <atomic>
 #include <iostream>
+#include <iterator>
 #include <csignal>
 #include <string>
+#include <vector>
 
 using namespace wwiv::core;
 using namespace wwiv::sdk;
 using namespace wwiv::strings;
 using namespace wwiv::os;
 
-namespace wwiv::wwivd {
-
-extern std::atomic<bool> need_to_exit;
-} // namespace wwiv
-
 using namespace wwiv::wwivd;
+
+// There's no signal to ask a Windows child to hang up. In pipe mode wwivd
+// owns the caller's socket, so shutting it down already hangs up the BBS;
+// otherwise the child is ended once the grace period is over.
+void wwiv::wwivd::HangupChild(child_process_t) {}
+
+void wwiv::wwivd::KillChild(child_process_t child) {
+  TerminateProcess(static_cast<HANDLE>(child), 1);
+}
 
 void signal_handler(int mysignal) {
   switch (mysignal) {
@@ -54,7 +64,7 @@ void signal_handler(int mysignal) {
   // Interrupts
   case SIGINT: {
     std::cerr << "SIGINT: " << mysignal << std::endl;
-    need_to_exit.store(true);
+    request_exit();
     // call default handler
   } break;
   default: {
@@ -71,11 +81,17 @@ void signal_handler(int mysignal) {
   #define CTRL_SHUTDOWN_EVENT 6
  */
 static BOOL WINAPI WWIVDConsoleHandlerRoutine(_In_ DWORD dwCtrlType) {
-  static std::string consoleHandlerNames[]{
-    "CTRL_C_EVENT", "CTRL_BREAK_EVENT", "CTRL_CLOSE_EVENT", "???", "???", "CTRL_LOGOFF_EVENT", "CTRL_SHUTDOWN_EVENT"
-  };
-  std::cerr << "WWIVDConsoleHandlerRoutine: " << consoleHandlerNames[dwCtrlType] << std::endl;
-  need_to_exit.store(true);
+  static constexpr const char* consoleHandlerNames[]{
+      "CTRL_C_EVENT", "CTRL_BREAK_EVENT",  "CTRL_CLOSE_EVENT",   "???",
+      "???",          "CTRL_LOGOFF_EVENT", "CTRL_SHUTDOWN_EVENT"};
+  const auto* name =
+      dwCtrlType < std::size(consoleHandlerNames) ? consoleHandlerNames[dwCtrlType] : "???";
+  std::cerr << "WWIVDConsoleHandlerRoutine: " << name << " (" << dwCtrlType << ")" << std::endl;
+  if (request_exit()) {
+    // Already asked to exit once and still running: let the default
+    // handler end the process.
+    return FALSE;
+  }
   return TRUE;
 }
 
@@ -93,61 +109,117 @@ void BeforeStartServer() {
   std::cerr << "set signal handlers" << std::endl;
 }
 
-void SwitchToNonRootUser(const std::string&) {
+bool SwitchToNonRootUser(const std::string&) { return true; }
+
+// A node's nodeinuse.N file is opened for delete on close here, so it's gone
+// once the wwivd that made it has exited: there's never one to check.
+std::optional<wwiv::wwivd::node_process_t> wwiv::wwivd::IdentifyProcess(int) {
+  return std::nullopt;
 }
+
+bool wwiv::wwivd::NodeProcessRunning(const node_process_t&) { return false; }
 
 bool ExecCommandAndWait(const wwivd_config_t& wc, wwiv::wwivd::NodeManager& node_manager,
                         const std::string& cmd, const std::string& pid, int node_number,
-                        SOCKET sock) {
+                        SocketHandle sock, const std::filesystem::path& working_dir,
+                        Sessions* sessions, const std::function<void(int, child_id_t)>& started) {
 
   LOG(INFO) << pid << "Invoking Command Line (Win32):" << cmd;
 
-  STARTUPINFO si{};
-  si.cb = sizeof(STARTUPINFO);
+  STARTUPINFOEX si{};
+  si.StartupInfo.cb = sizeof(STARTUPINFO);
 
   if (wc.launch_minimized) {
     // dwFlags says to look at wShowWindow, and wShowWindow
     // says to minimize
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_MINIMIZE;
+    si.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
+    si.StartupInfo.wShowWindow = SW_MINIMIZE;
+  }
+
+  // With bInheritHandles=TRUE alone, the child would inherit every
+  // inheritable handle in wwivd: every other caller's socket and the
+  // listening sockets. Then a caller's connection can't close while any
+  // other node is running. Restrict inheritance to this caller's socket.
+  std::vector<char> attr_buf;
+  LPPROC_THREAD_ATTRIBUTE_LIST attrs{nullptr};
+  HANDLE inherit_list[1]{};
+  auto delete_attrs = finally([&attrs] {
+    if (attrs) {
+      DeleteProcThreadAttributeList(attrs);
+    }
+  });
+  if (sock) {
+    SIZE_T size{0};
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    attr_buf.resize(size);
+    auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
+    if (InitializeProcThreadAttributeList(list, 1, 0, &size)) {
+      attrs = list;
+      inherit_list[0] = reinterpret_cast<HANDLE>(sock.get());
+      if (UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit_list,
+                                    sizeof(inherit_list), nullptr, nullptr)) {
+        si.lpAttributeList = attrs;
+      } else {
+        LOG(WARNING) << "UpdateProcThreadAttribute failed: " << GetLastError()
+                     << "; child will inherit all inheritable handles.";
+      }
+    } else {
+      LOG(WARNING) << "InitializeProcThreadAttributeList failed: " << GetLastError();
+    }
   }
 
   PROCESS_INFORMATION pi{};
-  char cmdstr[4000];
-  to_char_array(cmdstr, cmd);
+  std::string cmdstr{cmd};
 
-  const DWORD creation_flags = CREATE_NEW_CONSOLE;
+  DWORD creation_flags = CREATE_NEW_CONSOLE;
+  if (si.lpAttributeList) {
+    si.StartupInfo.cb = sizeof(STARTUPINFOEX);
+    creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
+  }
+  // Only inherit handles when there is a socket to hand over.
+  const BOOL inherit_handles = sock ? TRUE : FALSE;
 
-  const auto current_dir = File::current_directory().string();
+  // Only the child changes directory: wwivd's own directory is shared by
+  // every thread.
+  const auto current_dir =
+      working_dir.empty() ? File::current_directory().string() : working_dir.string();
   const auto ok = CreateProcess(
     nullptr, 
-    cmdstr,
+    cmdstr.data(),
     nullptr,
     nullptr,
-    TRUE,
+    inherit_handles,
     creation_flags,
     nullptr,
     current_dir.c_str(),
-    &si,
+    &si.StartupInfo,
     &pi);
+  // Read this before closesocket can overwrite it.
+  const auto create_error = ok ? 0 : GetLastError();
+
+  // We're done with this socket; the child has its own reference to it.
+  sock.reset();
 
   if (!ok) {
     // CreateProcess failed.
-    LOG(ERROR) << "Error invoking CreateProcess.";
+    LOG(ERROR) << "Error invoking CreateProcess: " << create_error;
     return false;
   }
 
-  if (sock != INVALID_SOCKET) {
-    // We're done with this socket and the child has another reference count
-    // to it.
-    closesocket(sock);
+  const auto what = DescribeChild(static_cast<int>(pi.dwProcessId), node_number, cmd);
+  const auto id = sessions ? sessions->add_child(pi.hProcess, what) : child_id_t{0};
+  if (started) {
+    started(static_cast<int>(pi.dwProcessId), id);
   }
-
   node_manager.set_pid(node_number, pi.dwProcessId);
 
   // Wait until child process exits.
   auto dwExitCode = WaitForSingleObject(pi.hProcess, INFINITE);
   GetExitCodeProcess(pi.hProcess, &dwExitCode);
+  // Before the handle is closed, so shutdown never uses a stale one.
+  if (sessions) {
+    sessions->remove_child(pi.hProcess);
+  }
 
   // Close process and thread handles. 
   CloseHandle(pi.hProcess);
@@ -159,4 +231,3 @@ bool ExecCommandAndWait(const wwivd_config_t& wc, wwiv::wwivd::NodeManager& node
   }
   return true;
 }
-

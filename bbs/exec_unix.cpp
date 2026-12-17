@@ -27,6 +27,8 @@
 #include <sys/ttydefaults.h>
 #undef TTYDEFCHARS
 
+#include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 
 #if defined(__APPLE__)
@@ -37,6 +39,7 @@
 #include <libutil.h>
 #endif
 
+#include "bbs/application.h"
 #include "bbs/bbs.h"
 #include "bbs/exec_socket.h"
 #include "bbs/stuffin.h"
@@ -47,6 +50,12 @@
 #include "core/os.h"
 #include "sdk/vardec.h"
 
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <optional>
+#include <string_view>
 #include <tuple>
 
 static const char SHELL[] = "/bin/bash";
@@ -84,7 +93,12 @@ static int ReadWriteNonBinary(int sock, int pty_fd, fd_set& rfd) {
   }
   if (FD_ISSET(pty_fd, &rfd)) {
     char input{};
-    read(pty_fd, &input, 1);
+    const auto n = read(pty_fd, &input, 1);
+    if (n <= 0) {
+      // EOF or error (including EAGAIN once the slave has closed). Do not
+      // write a leftover NUL to the socket.
+      return 0;
+    }
     if (input == '\n') {
       VLOG(1) << "Performed LF -> CRLF translation.";
       write(sock, "\r\n", 2);
@@ -123,7 +137,41 @@ static int ReadWriteBinary(int sock, int pty_fd, fd_set& rfd) {
   return 0;
 }
 
-static void pump_stdio(int sock, int pty_fd, pid_t pid, bool binary) {
+// Copy any remaining child output to the socket after the process exits.
+// unzip -l and other short-lived programs often exit while most of their
+// listing is still sitting in the pty buffer.
+static void drain_pty_to_sock(int sock, int pty_fd, bool binary) {
+  if (pty_fd < 0) {
+    return;
+  }
+  const auto fl = fcntl(pty_fd, F_GETFL, 0);
+  if (fl >= 0) {
+    fcntl(pty_fd, F_SETFL, fl | O_NONBLOCK);
+  }
+  char buf[READ_SIZE];
+  for (;;) {
+    const auto n = read(pty_fd, buf, sizeof(buf));
+    if (n <= 0) {
+      break;
+    }
+    if (binary) {
+      write(sock, buf, n);
+      continue;
+    }
+    for (int i = 0; i < n; i++) {
+      if (buf[i] == '\n') {
+        write(sock, "\r\n", 2);
+      } else {
+        write(sock, &buf[i], 1);
+      }
+    }
+  }
+}
+
+// Pumps stdio until the child exits or the socket closes.
+// Returns the child's wait status if this function reaped it, otherwise
+// nullopt so the caller can still waitpid.
+static std::optional<int> pump_stdio(int sock, int pty_fd, pid_t pid, bool binary) {
   const auto max_fd = std::max<int>(sock, pty_fd) + 1;
   for (;;) {
     fd_set rfd;
@@ -139,6 +187,21 @@ static void pump_stdio(int sock, int pty_fd, pid_t pid, bool binary) {
       LOG(INFO) << "select returned <0";
       break;
     }
+
+    // Pump any available data before checking whether the child has
+    // exited. The previous order reaped unzip (and similar) first and
+    // returned with the listing still in the pty.
+    if (pty_fd != -1) {
+      // Only do this in STDIO mode.
+      if (binary) {
+        ReadWriteBinary(sock, pty_fd, rfd);
+      } else {
+        if (ReadWriteNonBinary(sock, pty_fd, rfd) == -1) {
+          return std::nullopt;
+        }
+      }
+    }
+
     // N.B. This has been copied to ExecSocket::process_active
     int status_code = 0;
     pid_t wp = waitpid(pid, &status_code, WNOHANG);
@@ -147,30 +210,18 @@ static void pump_stdio(int sock, int pty_fd, pid_t pid, bool binary) {
       VLOG(2) << "waitpid returned: " << wp << "; errno: " << errno;
       if (WIFEXITED(status_code)) {
         VLOG(1) << "child exited with code: " << WEXITSTATUS(status_code);
-        return;
-      }
-      if (WIFSIGNALED(status_code)) {
+      } else if (WIFSIGNALED(status_code)) {
         VLOG(1) << "child caught signal: " << WTERMSIG(status_code);
+        LOG(INFO) << "core dump? : " << WCOREDUMP(status_code);
       } else {
         LOG(INFO) << "Raw status_code: " << status_code;
+        LOG(INFO) << "core dump? : " << WCOREDUMP(status_code);
       }
-      LOG(INFO) << "core dump? : " << WCOREDUMP(status_code);
-      return;
-    }
-
-    if (pty_fd != -1) {
-      // Only do this in STDIO mode.
-      if (binary) {
-        ReadWriteBinary(sock, pty_fd, rfd);
-      } else {
-        if (ReadWriteNonBinary(sock, pty_fd, rfd) == -1) {
-          close(pty_fd);
-          return;
-        }
-      }
+      drain_pty_to_sock(sock, pty_fd, binary);
+      return status_code;
     }
   }
-
+  return std::nullopt;
 }
 
 static int wait_for_exit(pid_t pid) {
@@ -191,12 +242,72 @@ static int wait_for_exit(pid_t pid) {
   return -1;
 }
 
+// Reads and drops input waiting on fd without blocking. With the comm
+// paused, the door (or pump_stdio) reads the caller's connection directly,
+// so input the purge in ExecuteExternalProgram couldn't see (still in the
+// kernel buffer, or read in as the comm thread stopped) would reach it.
+static void drain_pending_input(int fd) {
+  char buf[512];
+  // Bounded, so a caller who never stops sending can't hold up the door.
+  for (int i = 0; i < 64; i++) {
+    pollfd p{fd, POLLIN, 0};
+    if (poll(&p, 1, 0) <= 0 || !(p.revents & POLLIN)) {
+      return;
+    }
+    if (read(fd, buf, sizeof(buf)) <= 0) {
+      return;
+    }
+  }
+}
+
+// Signals a socket door's process group, or just the door if the group
+// couldn't be made. ESRCH means the whole group is gone, so there's nothing
+// left to signal; falling back to the pid then could hit a reused one.
+static void signal_door(pid_t pid, int sig) {
+  if (kill(-pid, sig) == -1 && errno != ESRCH) {
+    kill(pid, sig);
+  }
+}
+
+// Stops a socket door that didn't exit within its grace period: SIGTERM to
+// its process group (a launcher script and the emulator it started), then
+// SIGKILL to the group if the door itself still hasn't exited. Once the
+// door's own process is gone the rest of the group is left alone, since a
+// launcher may leave a process behind on purpose to finish up (qemudoor.sh
+// copies the door's files back).
+static void terminate_door(pid_t pid, std::string_view reason) {
+  static constexpr auto term_grace = std::chrono::seconds(3);
+  LOG(INFO) << reason << "; sending SIGTERM to pid " << pid << " and its process group";
+  signal_door(pid, SIGTERM);
+  const auto deadline = std::chrono::steady_clock::now() + term_grace;
+  for (;;) {
+    // Not reaped yet (bbs resets SIGCHLD to SIG_DFL), so the group id can't
+    // be reused before the SIGKILL. Checked once more after the last sleep,
+    // so a door that exits right at the deadline doesn't get its leftovers
+    // killed.
+    if (!wwiv::bbs::ExecSocket::process_still_active(pid)) {
+      return;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      break;
+    }
+    wwiv::os::sleep_for(std::chrono::milliseconds(50));
+  }
+  LOG(INFO) << "Door ignored SIGTERM; sending SIGKILL to pid " << pid << " and its process group";
+  signal_door(pid, SIGKILL);
+}
+
 /**
  * returns a tuple of (pid, pty).
  * if pid == -1, fork failed.
  * if pty == -1, there is no pty
  */
-static std::tuple<pid_t, int> UnixSpawn(const wwiv::bbs::CommandLine& cmdline, int flags, int sock) {
+// own_group puts the child in its own process group. Only for socket doors
+// that bbs pumps and may have to stop: anything else stays in bbs's group,
+// so in a local session it keeps the terminal (a background group would be
+// stopped by SIGTTIN/SIGTTOU and never return).
+static std::tuple<pid_t, int> UnixSpawn(const wwiv::bbs::CommandLine& cmdline, int flags, int sock,
+                                        bool own_group) {
   if (cmdline.empty()) {
     std::make_tuple(-1, -1);
   }
@@ -230,12 +341,19 @@ static std::tuple<pid_t, int> UnixSpawn(const wwiv::bbs::CommandLine& cmdline, i
   }
   if (pid == 0) {
     // In the child
+    if (own_group) {
+      setpgid(0, 0);
+    }
     const char* argv[4] = {SHELL, "-c", cmd.c_str(), 0};
     execv(SHELL, const_cast<char** const>(argv));
     exit(127);
   }
 
-  // In the parent now.
+  // In the parent now. Also set the group here, so it's in place before we
+  // could signal it, whichever runs first.
+  if (own_group) {
+    setpgid(pid, pid);
+  }
   VLOG(1) << "In parent, pid " << pid << "; errno: " << errno;
   return std::make_tuple(pid, pty_fd);
 }
@@ -279,33 +397,63 @@ int exec_cmdline(wwiv::bbs::CommandLine& cmdline, int flags) {
       bout.remoteIO()->close(true);
     }
   }
+  if (exec_socket) {
+    const auto exit_grace = std::chrono::seconds(std::max(0, a()->door_exit_grace_seconds()));
+    exec_socket->set_exit_grace(exit_grace);
+    if (flags & EFLAG_WWIVFOSS) {
+      // Works with either a TCP (LISTEN_SOCK) or UNIX socket.
+      wwiv::bbs::wwivfoss_options_t opts{};
+      opts.heartbeat = std::chrono::seconds(std::max(0, a()->wwivfoss_heartbeat_seconds()));
+      opts.caller_hangup_grace = exit_grace;
+      opts.socket_closed_grace = exit_grace;
+      exec_socket->enable_wwivfoss(opts);
+    }
+  }
 
   const auto sock = bout.remoteIO()->GetDoorHandle();
-  auto [pid, pty] = UnixSpawn(cmdline, flags, sock);
+  if (need_reopen_io) {
+    // The comm thread is stopped; drop anything it left behind.
+    bout.remoteIO()->purgeIn();
+    drain_pending_input(static_cast<int>(sock));
+  }
+  // Socket doors get their own process group, so a door that won't exit can
+  // be stopped with whatever it started (a launcher script and its
+  // emulator). forkpty (STDIO) already makes a new session.
+  const bool own_group = exec_socket != nullptr && !(flags & EFLAG_STDIO);
+  auto [pid, pty] = UnixSpawn(cmdline, flags, sock, own_group);
   if (pid == -1) {
     return 1;
   }
 
+  int result = 0;
+  bool reaped = false;
   if (flags & EFLAG_STDIO) {
-    pump_stdio(sock, pty, pid, (flags & EFLAG_BINARY));
+    if (const auto status = pump_stdio(sock, pty, pid, (flags & EFLAG_BINARY))) {
+      result = status.value();
+      reaped = true;
+    }
   } else if (exec_socket) {
     if (const auto sock = exec_socket->accept()) {
       DCHECK(bout.remoteIO());
       if (exec_socket->pump_socket(pid, sock.value(), *bout.remoteIO()) !=
           pump_socket_result_t::process_exit) {
-        // sockets closed but process still running.
-        VLOG(1) << "Forcefully terminating pid: " << pid;
-        kill(pid, SIGKILL);
+        terminate_door(pid, "Door did not exit within its grace period");
       }
     } else {
-      // sockets closed but process still running.
-      VLOG(1) << "Accept never happend; Forcefully terminating pid: " << pid;
-      kill(pid, SIGKILL);
+      terminate_door(pid, "Door never connected to its socket");
     }
   }
 
-  // Wait for child to exit.
-  const auto result = wait_for_exit(pid);
+  if (pty >= 0) {
+    close(pty);
+  }
+
+  // Wait for child to exit if the stdio pump did not already reap it.
+  // Reaping twice returns ECHILD and -1, which list_arc_out treats as
+  // failure and aborts the View after the first More? prompt.
+  if (!reaped) {
+    result = wait_for_exit(pid);
+  }
 
   // reengage comm stuff
   if (need_reopen_io) {

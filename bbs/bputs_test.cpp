@@ -59,18 +59,18 @@ TEST_F(BPutsTest, SinglePipe) {
 
 TEST_F(BPutsTest, SinglePipe_WithEndLine) {
   const std::string kPlainHelloWorld = "Hello World\r\n";
-  const std::string kAnsiHelloWorld = "\x1B[0;36;40;1mHello World\r\x1B[0;37;40m\n";
-  // TODO(rushfan): Our wonky linux handling adds the \r before all \n, however
-  // this causes deltas here. The output is OK, but just has an extra \r
-  const std::string kAnsiHelloWorldUnix = "\x1B[0;36;40;1mHello World\r\x1B[0;37;40m\r\n";
+  // A CR is sent before every LF (so bare-LF text doesn't stair-step), which
+  // leaves an extra, harmless \r here.
+  const std::string kAnsiHelloWorld = "\x1B[0;36;40;1mHello World\r\x1B[0;37;40m\r\n";
   const std::string s = "|#1Hello World\r\n";
   Puts(s);
   EXPECT_EQ(kPlainHelloWorld, helper.io()->captured());
-#ifdef _WIN32
   EXPECT_EQ(kAnsiHelloWorld, helper.io()->rcaptured());
-#else
-  EXPECT_EQ(kAnsiHelloWorldUnix, helper.io()->rcaptured());
-#endif
+}
+
+TEST_F(BPutsTest, BareLF_SendsCRLF) {
+  Puts("|#1Hello\nWorld");
+  EXPECT_EQ("\x1B[0;36;40;1mHello\x1B[0;37;40m\r\nWorld", helper.io()->rcaptured());
 }
 
 TEST_F(BPutsTest, RepeatedPipe) {
@@ -84,16 +84,11 @@ TEST_F(BPutsTest, RepeatedPipe) {
 
 TEST_F(BPutsTest, RepeatedPipe_WithEndLine) {
   const std::string kPlainHelloWorld = "Hello World\r\n";
-  const std::string kAnsiHelloWorld = "\x1B[0;36;40;1mHello World\r\x1B[0;37;40m\n";
-  const std::string kAnsiHelloWorldUnix = "\x1B[0;36;40;1mHello World\r\x1B[0;37;40m\r\n";
+  const std::string kAnsiHelloWorld = "\x1B[0;36;40;1mHello World\r\x1B[0;37;40m\r\n";
   const std::string s = "|#1Hello |#1World\r\n";
   Puts(s);
   EXPECT_EQ(kPlainHelloWorld, helper.io()->captured());
-#ifdef _WIN32
   EXPECT_EQ(kAnsiHelloWorld, helper.io()->rcaptured());
-#else
-  EXPECT_EQ(kAnsiHelloWorldUnix, helper.io()->rcaptured());
-#endif
 }
 
 TEST_F(BPutsTest, IfPipe_Yes) {
@@ -150,4 +145,43 @@ TEST_F(BPutsTest, Pipe_BBS) {
   helper.config().set_config(cfg, false);
   bout.outstr(R"(BBS Name: |{bbs.name})");
   EXPECT_EQ("BBS Name: TestBBS", helper.io()->captured());
+}
+
+// xterm, PuTTY and xterm.js restore the SGR colors saved by CSI s when they
+// see CSI u. RestorePosition re-sends the current color so the terminal
+// stays in step with curatr() (the input field color in Input1).
+TEST_F(BPutsTest, RestorePosition_ResendsCurrentColor) {
+  bout.setc(0x1F); // bright white on blue, the default input field color
+  helper.io()->Clear();
+  bout.RestorePosition();
+  EXPECT_EQ("\x1b[u\x1b[0;37;44;1m", helper.io()->rcaptured());
+  EXPECT_EQ(0x1F, bout.curatr());
+}
+
+TEST_F(BPutsTest, RestorePosition_ResendsCurrentColor_Default) {
+  bout.setc(0x07);
+  helper.io()->Clear();
+  bout.RestorePosition();
+  EXPECT_EQ("\x1b[u\x1b[0;37;40m", helper.io()->rcaptured());
+  EXPECT_EQ(0x07, bout.curatr());
+}
+
+TEST_F(BPutsTest, RestorePosition_ColorAfterSaveIsKept) {
+  // Mirrors Input1: save, switch to the field color, draw, restore.
+  bout.setc(0x07);
+  bout.SavePosition();
+  bout.setc(0x1F);
+  bout.outstr("  ");
+  helper.io()->Clear();
+  bout.RestorePosition();
+  bout.outchr('A');
+  EXPECT_EQ("\x1b[u\x1b[0;37;44;1mA", helper.io()->rcaptured());
+  EXPECT_EQ(0x1F, bout.curatr());
+}
+
+TEST_F(BPutsTest, RestorePosition_NoAnsi) {
+  helper.user()->clear_flag(wwiv::sdk::User::flag_ansi);
+  helper.io()->Clear();
+  bout.RestorePosition();
+  EXPECT_EQ("\x1b[u", helper.io()->rcaptured());
 }

@@ -23,6 +23,7 @@
 #include "bbs/bbslist.h"
 #include "bbs/bbsovl1.h"
 #include "bbs/bbsovl3.h"
+#include "bbs/confutil.h"
 #include "bbs/defaults.h"
 #include "bbs/hop.h"
 #include "bbs/newuser.h"
@@ -313,6 +314,14 @@ Runs a WWIVbasic Script
                                         input_callsign();
                                         a()->WriteCurrentUser();
                                       }));
+  m.emplace("user:personal_info",
+            MenuItem(R"(Allows the user to view and change their personal info:
+  real name, address, phone numbers and callsign.  Only the items that are
+  not Unused in wwivconfig's New User Registration settings are shown)",
+                     MENU_CAT_USER, [](MenuContext&) {
+                       change_personal_info();
+                       a()->WriteCurrentUser();
+                     }));
   m.emplace("user:editor", MenuItem(R"(Allows the user to change their default editor)",
                                     MENU_CAT_USER, [](MenuContext&) {
                                       select_editor();
@@ -357,6 +366,13 @@ Runs a WWIVbasic Script
               change_colors();
               a()->WriteCurrentUser();
             }));
+  // Deprecated alias used by the default //COLORS menu item (and existing
+  // boards that still have cmd "colorconfig"). Prefer user:colors.
+  m.emplace("colorconfig", MenuItem(R"(An alias for user:colors.
+  This alias is deprecated, please use user:colors.)", MENU_CAT_USER, [](MenuContext&) {
+              change_colors();
+              a()->WriteCurrentUser();
+            }));
 
 
   m.emplace("user:pause", MenuItem(R"(Toggles pause on page)", MENU_CAT_USER, [](MenuContext&) {
@@ -371,6 +387,9 @@ Runs a WWIVbasic Script
 
   m.emplace("user:conference", MenuItem(R"(Toggles if conferences are enables)", MENU_CAT_USER, [](MenuContext&) {
               a()->user()->toggle_flag(User::conference);
+              // Rebuild usub/udir so the area lists match the new setting,
+              // the same way the Defaults screen's C) option does.
+              changedsl();
               a()->WriteCurrentUser();
             }));
 

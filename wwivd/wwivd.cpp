@@ -31,6 +31,8 @@
 #include "wwivd/connection_data.h"
 #include "wwivd/nets.h"
 #include "wwivd/node_manager.h"
+#include "wwivd/sessions.h"
+#include "wwivd/signals.h"
 #include "wwivd/wwivd_http.h"
 #include "wwivd/wwivd_non_http.h"
 #include <atomic>
@@ -68,24 +70,6 @@ using namespace wwiv::os;
 
 namespace wwiv::wwivd {
 
-extern std::atomic<bool> need_to_exit;
-extern std::atomic<bool> need_to_reload_config;
-
-static bool DeleteAllSemaphores(const Config& config, int start_node, int end_node) {
-  // Delete telnet/SSH node semaphore files.
-  for (auto i = start_node; i <= end_node; i++) {
-    if (const auto fn = node_file(config, ConnectionType::TELNET, i); File::Exists(fn)) {
-      File::Remove(fn);
-    }
-  }
-
-  if (const auto binkp_file = node_file(config, ConnectionType::BINKP, 0); File::Exists(binkp_file)) {
-    File::Remove(binkp_file);
-  }
-
-  return true;
-}
-
 /**
  *  This program is the manager of the nodes for the WWIV BBS software
  *  on UNIX platforms.
@@ -119,9 +103,7 @@ int Main(CommandLine& cmdline) {
 
   // Add node for each BBS.
   for (const auto& n : nodes) {
-    if (!DeleteAllSemaphores(config, n.second->start_node(), n.second->end_node())) {
-      LOG(ERROR) << "Unable to clear semaphores.";
-    }
+    CheckNodeSemaphores(config, *n.second);
   }
 
   const auto concurrent_connections =
@@ -143,16 +125,25 @@ int Main(CommandLine& cmdline) {
     data.auto_blocker_ = std::make_shared<AutoBlocker>(data.bad_ips_, c.blocking, config.datadir(), clock);
   }
 
+  // Every thread that uses the locals above runs on sessions. It's declared
+  // after them, so even on an exception it is stopped (hanging up every
+  // caller and waiting for every thread) before they go away.
+  Sessions sessions;
+  data.sessions = &sessions;
+
   auto telnet_or_ssh_fn = [&](accepted_socket_t r) {
-    std::thread client(HandleConnection, std::make_unique<ConnectionHandler>(data, r));
-    client.detach();
+    // The handler owns the socket from here, so it's closed if the thread
+    // isn't started.
+    sessions.start([h = std::make_unique<ConnectionHandler>(data, r)] { h->HandleConnection(); });
   };
   auto binkp_fn = [&](accepted_socket_t r) {
-    std::thread client(HandleBinkPConnection, std::make_unique<ConnectionHandler>(data, r));
-    client.detach();
+    sessions.start(
+        [h = std::make_unique<ConnectionHandler>(data, r)] { h->HandleBinkPConnection(); });
   };
 
-  SocketSet sockets(10);
+  // Short select timeout so a Ctrl-C (Windows asks to exit from the
+  // console handler without interrupting select) exits within a second.
+  SocketSet sockets(std::chrono::seconds(1));
   if (c.telnet_port > 0) {
     sockets.add(c.telnet_port, telnet_or_ssh_fn, "TELNET");
   }
@@ -163,20 +154,29 @@ int Main(CommandLine& cmdline) {
     sockets.add(c.binkp_port, binkp_fn, "BINKP");
   }
 
-  SwitchToNonRootUser(wwiv_user);
-  need_to_exit.store(false);
-  need_to_reload_config.store(false);
+  if (!SwitchToNonRootUser(wwiv_user)) {
+    LOG(ERROR) << "Unable to stop running as root; exiting.";
+    return EXIT_FAILURE;
+  }
 
   // Do network callouts if enabled.
   auto& nodemgr = data.nodes->at("BINKP");
-  do_wwivd_callouts(config, c, nodemgr);
+  do_wwivd_callouts(config, c, nodemgr, sessions);
 
   std::unique_ptr<httplib::Server> svr;
   std::thread srv_thread;
   if (c.http_port > 0) {
     using namespace std::placeholders;
     svr = std::make_unique<httplib::Server>();    
-    svr->Get("/status", std::bind(StatusHandler, data.nodes, _1, _2));
+    // Register all status endpoints
+    svr->Get("/status", std::bind(StatusHandler, data.nodes, data.config, _1, _2));
+    svr->Get("/instances", std::bind(StatusHandler, data.nodes, data.config, _1, _2));
+    // Register blocking endpoint
+    svr->Get("/blocking", std::bind(BlockingHandler, &data, _1, _2));
+    // Register sysop endpoint
+    svr->Get("/sysop", std::bind(SysopHandler, &data, _1, _2));
+    // Register laston endpoint
+    svr->Get("/laston", std::bind(LastOnHandler, &data, _1, _2));
     svr->set_logger(
         [](const httplib::Request& req, const httplib::Response& res) { VLOG(1) << res.body; });
     srv_thread = std::thread([&](const std::string http_address, int p) { 
@@ -185,15 +185,18 @@ int Main(CommandLine& cmdline) {
   }
 
   int result = EXIT_SUCCESS;
-  if (!sockets.Run(need_to_exit)) {
+  if (!sockets.Run(exit_flag())) {
     LOG(INFO) << "Error accepting client socket. " << errno;
     result = 2;
   }
+  LOG(INFO) << "wwivd is shutting down; hanging up every caller.";
 
   if (svr) {
     svr->stop();
     srv_thread.join();
   }
+  sessions.stop();
+  LOG(INFO) << "All sessions have ended.";
 
   return result;
 }

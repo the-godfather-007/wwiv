@@ -205,9 +205,6 @@ CMakeFiles
 CMakeCache.txt
 Makefile
 *.a
-deps/cl345/*.o
-deps/cl345/static-obj/
-deps/cl345/tools/endian
 	
 _build/
 _b/
@@ -221,5 +218,8 @@ core/version.cpp.saved
 
 # VCPkg Artifacts
 vcpkg_installed
+
+# Temporary files
+temp/
 
 

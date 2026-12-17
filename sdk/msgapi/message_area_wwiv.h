@@ -75,7 +75,7 @@ public:
   // Note: This is not implemented on wwiv.
   void WriteMessageAreaHeader(const MessageAreaHeader& header) override;
   int FindUserMessages(const std::string& user_name) override;
-  int number_of_messages() override;
+  [[nodiscard]] int number_of_messages() const override;
 
   // message specific.
   std::optional<Message> ReadMessage(int message_number) override;
@@ -94,6 +94,8 @@ public:
 
 private:
   int DeleteExcess();
+  // Is one of the last few posts waiting for network validation?
+  [[nodiscard]] bool HasPendingNetworkPost() const;
   [[nodiscard]] bool add_post(const postrec& post);
   [[nodiscard]] std::optional<wwiv_parsed_text_fieds> ParseMessageText(const postrec& header, int message_number);
   [[nodiscard]] [[nodiscard]] bool HasSubChanged() const;

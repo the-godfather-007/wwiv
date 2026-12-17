@@ -63,6 +63,7 @@
 #include "sdk/usermanager.h"
 #include <chrono>
 #include <string>
+#include <sstream>
 
 using std::chrono::milliseconds;
 using wwiv::common::InputMode;
@@ -109,11 +110,15 @@ void input_dataphone() {
   bool ok = true;
   do {
     bout.nl();
-    bout.outstr("|#9Enter your DATA phone no. in the form. \r\n");
-    bout.print("|#9 ###-###-#### - Press Enter to use [{}].\r\n", a()->user()->voice_phone());
-    auto data_phone_number = bin.input_phonenumber(a()->user()->data_phone(), 12);
+    // Use the current data phone when set, otherwise the voice phone, so the
+    // hint, the Input1 default, and the empty-string fallback all agree.
+    const auto data_phone = a()->user()->data_phone();
+    const auto default_phone = data_phone.empty() ? a()->user()->voice_phone() : data_phone;
+    bout.outstr("|#3Enter your DATA phone no. in the form:\r\n");
+    bout.print("|#3 ###-###-#### - Press Enter to use [{}].\r\n|#2:", default_phone);
+    auto data_phone_number = bin.input_phonenumber(default_phone, 12);
     if (data_phone_number[0] == '\0') {
-      data_phone_number = a()->user()->voice_phone();
+      data_phone_number = default_phone;
     }
     ok = valid_phone(data_phone_number);
 
@@ -170,13 +175,26 @@ void input_name() {
   } while (!ok && !a()->sess().hangup());
 }
 
+// Function to check if both first and last names are entered
+bool containsFirstAndLastName(const std::string& name) {
+    std::istringstream stream(name);
+    std::string part;
+    int count = 0;
+    
+    while (stream >> part) {
+        ++count;
+    }
+    
+    return count >= 2;
+}
+
 void input_realname() {
   if (a()->config()->sysconfig_flags() & sysconfig_allow_alias) {
     do {
       bout.nl();
       bout.outstr("|#3Enter your FULL real name.\r\n");
       std::string temp_local_name = bin.input_proper(a()->user()->real_name(), 30);
-      if (temp_local_name.empty()) {
+      if (temp_local_name.empty() || ((a()->config()->newuser_config().first_last_name_required == newuser_item_type_t::required) && !containsFirstAndLastName(temp_local_name) )) {
         bout.nl();
         bout.outstr("|#6Sorry, you must enter your FULL real name.\r\n");
       } else {
@@ -194,11 +212,15 @@ void input_callsign() {
 }
 
 bool valid_phone(const std::string& phoneNumber) {
-  if (a()->config()->sysconfig_flags() & sysconfig_free_phone) {
+  return valid_phone(a()->context(), phoneNumber);
+}
+
+bool valid_phone(wwiv::common::Context& ctx, const std::string& phoneNumber) {
+  if (ctx.config().sysconfig_flags() & sysconfig_free_phone) {
     return true;
   }
 
-  if (!IsPhoneNumberUSAFormat(a()->user()) && !a()->user()->country().empty()) {
+  if (!IsPhoneNumberUSAFormat(&ctx.u()) && !ctx.u().country().empty()) {
     return true;
   }
   if (phoneNumber.length() != 12) {
@@ -273,8 +295,8 @@ void input_country() {
   std::string country;
   do {
     bout.nl();
-    bout.outstr("|#9Enter your country.  Hit Enter for \"|#1USA|#9\"\r\n");
-    bout.outstr("|#7: ");
+    bout.outstr("|#3Enter your country.  Hit Enter for \"|#1USA|#3\"\r\n");
+    bout.outstr("|#2:");
     country = bin.input_upper(3);
     if (country.empty()) {
       country = "USA";
@@ -309,7 +331,9 @@ void input_zipcode() {
 void input_sex() {
   bout.nl();
   bout.outstr("|#2Your gender (M,F) :");
-  a()->user()->gender(onek("MF"));
+  if (const auto g = onek("MF"); g) {
+    a()->user()->gender(g);
+  }
 }
 
 void input_age(User* u) {
@@ -465,6 +489,9 @@ void input_ansistat() {
       bout.nl();
       bout.outstr("|#2Monochrome base color (<C/R>=7)? ");
       char ch = onek("\r123456789");
+      if (ch == 0) {
+        return;
+      }
       if (ch == '\r') {
         ch = '7';
       }
@@ -969,7 +996,9 @@ NewUserItemResult DoGender(NewUserContext& c) {
   bout.SavePosition();
   if (c.user.gender() != 'M' && c.user.gender() != 'F') {
     bout.mpl(1);
-    c.user.gender(onek_ncr("MF"));
+    if (const auto g = onek_ncr("MF"); g) {
+      c.user.gender(g);
+    }
   }
   cln_nu();
   bout.print("|#2{}\r\n", c.user.gender() == 'M' ? "Male" : "Female");
